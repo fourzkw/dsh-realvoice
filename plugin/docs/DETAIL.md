@@ -1,12 +1,6 @@
 # RealVoice for DeepSeek Harness
 
-Read replies with a local voice, turn supplied text into a WAV file, and compare sounds with video frames on the same timeline. The panel uses Chinese labels.
-
-## Memory and local models
-
-Ask the assistant to prewarm Gemma, V5 Turbo, Paraformer or Fun-ASR-Nano without submitting audio or text for processing. If memory runs low, the assistant can choose one idle model to release, check available memory again and retry. A blocked background task started by the assistant can wake its original chat and trigger a model call. Scans resume from the last saved window. Transcription and synthesis restart from the beginning. Recovery allows up to two releases and two retries per task.
-
-Open **模型管理 → 本机模型与内存** and choose **查看内存与模型** to see available memory and commit headroom. Select **释放闲置模型** or ask the assistant to release a specific idle model. Loading and busy models are skipped. RealVoice keeps resident models loaded through idle time and memory pressure. If a scan pauses, select **继续扫描** once memory is available to resume from the last saved window. See [local runtime settings](./realvoice-runtime.md).
+Dictate a draft, talk to the assistant or listen to its replies. Open the workbench to turn a recorded interview into subtitles or a script into a multi-voice WAV. With a video attached to a chat, you can compare speech, sound events and frame timestamps. The controls use Chinese labels.
 
 ## First use
 
@@ -16,6 +10,7 @@ Choose the **RealVoice · 真声** waveform icon in the right sidebar to open th
 
 | Goal | How to use it |
 | --- | --- |
+| Subtitle an interview | Import a recording under **录音与分析** and select **开始转写**. Review the segments, then select SRT, TXT or Markdown at the bottom of the list. |
 | Read a reply | Under **朗读**, set **朗读引擎** to **GPT-SoVITS V5 Turbo**. Choose the voice and speed directly below it and preview the result. Use the existing read and stop actions on the reply. |
 | Dictate into a draft | Choose local SenseVoice or a configured local FunASR engine under **听写 → 听写引擎**. Use the original microphone. Review the inserted text before sending. |
 | Start a voice conversation | Click the waveform beside the dictation microphone in the message box. A pause sends the recognized text to this chat and keeps your draft intact. Click the button again or press Esc to end the conversation. |
@@ -23,6 +18,21 @@ Choose the **RealVoice · 真声** waveform icon in the right sidebar to open th
 | Check a recording or video | Attach a file and ask which came first, a beep or a visible change. Specify a time range. Click the level graph, a transcript timestamp or a frame time to review the clip. |
 
 Choose **跟随 DSH** to restore either channel independently. Disabling RealVoice releases its runtime overrides. The host owns placement, permissions, playback and cancellation. File creation and media tools remain available when official speech controls are disabled.
+
+## Review a recording and create a voiceover
+
+Select a recording under **录音与分析**. The default transcription engine is local SenseVoice. It may need to download a model on first use. You can import and play audio before installing models.
+
+1. In **转写与校对**, search for a word and select the timestamp to replay the sentence. Select **校对** to edit it. After you save, the original text appears below the correction.
+2. To check a long pause, open **音量与停顿** and select a quiet interval. Playback starts a little earlier so you can hear the transition. Quiet intervals can include soft speech.
+3. Select **配音** beside a segment to send the line to the speech editor. For a dialogue, choose **多角色对话** in **语音合成** and write one line per speaker, such as “Mia: The ferry is here.” and “Lin: Let's go.”
+4. Pick a voice for each role from the same engine and set the pause between lines. Select **合成语音**, then preview or download the combined WAV in the history panel. On Windows, try the installed system voices first.
+
+## Memory and local models
+
+Ask the assistant to prewarm Gemma, V5 Turbo, Paraformer or Fun-ASR-Nano without submitting audio or text for processing. If memory runs low, the assistant can choose one idle model to release, check available memory again and retry. A blocked background task started by the assistant can wake its original chat and trigger a model call. Scans resume from the last saved window. Transcription and synthesis restart from the beginning. Recovery allows up to two releases and two retries per task.
+
+Open **模型管理 → 本机模型与内存** and choose **查看内存与模型** to see available memory and commit headroom. Select **释放闲置模型** or ask the assistant to release a specific idle model. Loading and busy models are skipped. RealVoice keeps resident models loaded through idle time and memory pressure. If a scan pauses, select **继续扫描** once memory is available to resume from the last saved window. See [local runtime settings](./realvoice-runtime.md).
 
 ## Automatic warm-up at startup
 
@@ -38,7 +48,7 @@ In **语音交互**, turn on **启动时自动预热** under a supported engine.
 - **朗读引擎** offers **跟随 DSH** and **GPT-SoVITS V5 Turbo**. **语音对话 → 对话朗读** offers **沿用朗读设置** and **GPT-SoVITS V5 Turbo**.
 - Choose **沿用朗读设置** to follow the current read-aloud voice and speed. Change or preview the voice in **朗读**. When following DSH, conversations use its current DeepSeek voice and require confirmation before sending text for the first time. If the service is unavailable, select V5 for conversations.
 - Select V5 for conversations to set a separate voice and speed. RealVoice remembers them when you switch back to shared settings. Text-only synthesis uses the V5 read-aloud voice and speed.
-- Text-only synthesis accepts up to 1,200 UTF-16 code units and produces one 48 kHz mono PCM16 WAV. Completed files belong to the current session. Preview and read-aloud audio do not enter creation history.
+- Local V5 Turbo synthesis accepts up to 1,200 UTF-16 code units and produces one 48 kHz mono PCM16 WAV. Completed files belong to the current session. Preview and read-aloud audio do not enter creation history.
 - Open **模型管理** and select **复制配置提示词** next to Paraformer, Fun-ASR-Nano or GPT-SoVITS V5 Turbo. Use **接入合成引擎** to add a separate synthesis service.
 - **音色库** groups presets and saved custom voices by engine. Choose **用于合成** to open text-to-speech with both the voice and engine selected.
 - To create a local V5 Turbo voice, import a clean solo recording and open **音色库 → 添加参考音色**. Select 3–10 seconds, check the spoken words, listen to the sample and confirm your rights. Preview the voice before enabling it. You can still play and download previous recordings from synthesis history after disabling the voice.
