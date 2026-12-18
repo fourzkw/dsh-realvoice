@@ -12,6 +12,16 @@
 
 Star 可选。完整步骤见 [GitHub 安装说明](https://github.com/fourzkw/dsh-realvoice#readme)。
 
+## 让 AI 推荐并配置本机模型
+
+装好插件后，把这句话发给能操作 DSH 所在电脑的 AI。可以在末尾补充用途，比如「主要分析中文访谈，想找出两人同时说话的片段」。
+
+```text
+请读 https://github.com/fourzkw/dsh-realvoice 的 README，检测本机环境，推荐适合的音频理解模型组合，等我确认后再下载、配置并验证。
+```
+
+AI 会先列出能直接使用的模型、需要下载的内容和预计占用空间。[查看模型推荐和配置步骤](https://github.com/fourzkw/dsh-realvoice#ai-模型配置说明)
+
 ## 手动安装
 
 将 `web` 换成你使用的 DSH 配置名，在终端运行以下命令。
