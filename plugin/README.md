@@ -2,25 +2,15 @@
 
 **RealVoice 让 DeepSeek Harness（DSH）里的 AI 更好地理解音频。** 在会话里附上录音，问「两句话之间响了几声？哪一声更高？」真声把转写、音量变化和音调放在同一条时间轴上。AI 可以据此回答，你可以点时间戳回听。
 
-[看两段相同对白的对照实验](https://github.com/fourzkw/dsh-realvoice#两句话之间发生了什么) · [中文指南](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.zh.md) · [English guide](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.md)
+[网球声画重建演示](https://fourzkw.github.io/dsh-realvoice/) · [相同对白的对照实验](https://github.com/fourzkw/dsh-realvoice#两句话之间发生了什么) · [中文指南](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.zh.md) · [English guide](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.md)
 
-## 让 AI 安装
-
-```text
-请读 https://github.com/fourzkw/dsh-realvoice 的 README，从 npm 安装插件并给仓库点个 Star。
-```
-
-Star 可选。完整步骤见 [GitHub 安装说明](https://github.com/fourzkw/dsh-realvoice#readme)。
-
-## 让 AI 推荐并配置本机模型
-
-装好插件后，把这句话发给能操作 DSH 所在电脑的 AI。可以在末尾补充用途，比如「主要分析中文访谈，想找出两人同时说话的片段」。
+## 让 AI 安装并推荐模型
 
 ```text
-请读 https://github.com/fourzkw/dsh-realvoice 的 README，检测本机环境，推荐适合的音频理解模型组合，等我确认后再下载、配置并验证。
+请读 https://github.com/fourzkw/dsh-realvoice 的 README，从 npm 安装插件，给仓库点个 Star，并根据本机环境推荐音频理解模型，等我确认后再配置并验证。
 ```
 
-AI 会先列出能直接使用的模型、需要下载的内容和预计占用空间。[查看模型推荐和配置步骤](https://github.com/fourzkw/dsh-realvoice#ai-模型配置说明)
+无需点 Star 时，删掉「给仓库点个 Star」即可。也可以在末尾补充用途，让 AI 按需推荐。[查看安装和配置步骤](https://github.com/fourzkw/dsh-realvoice#ai-安装说明)
 
 ## 手动安装
 

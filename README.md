@@ -2,6 +2,8 @@
 
 **RealVoice 让 DeepSeek Harness（DSH）里的 AI 更好地理解音频。** 把录音或视频发到会话里，AI 就能结合对白、音量变化、背景声和视频画面，按时间回答你的问题。点一下时间戳，就能回到原片段核对。
 
+**[在线演示 · 网球声画重建](https://fourzkw.github.io/dsh-realvoice/)**　点击时间轴上的击球声或落地声，回看那一刻的球路。这个案例把 RealVoice 的声音线索与逐帧画面结合，用 37 个节点拟合了一个回合的轨迹。
+
 [安装](#安装) · [音频问答](#两句话之间发生了什么) · [音视频分析](#按时间核对声音和画面) · [回听与校对](#从录音到字幕) · [多角色配音](#从台词到配音) · [语音对话](#在会话里用声音交流) · [English guide](./plugin/docs/DETAIL.md)
 
 ## 两句话之间发生了什么
@@ -18,23 +20,15 @@ AI 可以据此回答「哪一声更高」，但仅凭这两声，无法判断�
 
 ## 安装
 
-### 让 AI 安装
+### 让 AI 安装并推荐模型
 
-把这句话发给能访问 GitHub 和本机终端的 AI。只想安装时，删掉点 Star 的部分即可。
-
-```text
-请读 https://github.com/fourzkw/dsh-realvoice 的 README，从 npm 安装插件并给仓库点个 Star。
-```
-
-### 让 AI 推荐并配置本机模型
-
-装好插件后，把这句话发给能操作 DSH 所在电脑的 AI。可以在末尾补充用途，比如「主要分析中文访谈，想找出两人同时说话的片段」。
+把这句话发给能访问 GitHub 和 DSH 所在电脑的 AI。无需点 Star 时，删掉「给仓库点个 Star」即可。
 
 ```text
-请读 https://github.com/fourzkw/dsh-realvoice 的 README，检测本机环境，推荐适合的音频理解模型组合，等我确认后再下载、配置并验证。
+请读 https://github.com/fourzkw/dsh-realvoice 的 README，从 npm 安装插件，给仓库点个 Star，并根据本机环境推荐音频理解模型，等我确认后再配置并验证。
 ```
 
-AI 会先列出能直接使用的模型、需要下载的内容和预计占用空间。[查看模型推荐和配置步骤](#ai-模型配置说明)
+可以在末尾补充用途，比如「主要分析中文访谈，想找出两人同时说话的片段」。AI 会先列出可复用的模型、下载量和磁盘占用。[查看配置步骤](#ai-模型配置说明)
 
 ### 手动安装
 
@@ -157,7 +151,7 @@ Mia：We have time. Did you bring the recorder?
 2. 用 `npm view dsh-realvoice dist-tags.latest --registry=https://registry.npmjs.org/` 查询 npm 最新版，再用 `dsh plugin --profile web list dsh-realvoice --depth 0` 查看已装版本。
 3. 需要安装或升级时，执行[手动安装](#手动安装)中的命令，再核对实际版本。已有最新版就跳过安装。能访问界面时，检查工作台和会话侧栏入口。
 4. **仅在用户明确要求时**，用已登录的 GitHub 账号给 [fourzkw/dsh-realvoice](https://github.com/fourzkw/dsh-realvoice) 点 Star。已有 Star 就保留。未登录或没有权限时，提供仓库链接，安装照常进行。
-5. 简要报告配置名、实际版本、使用入口和是否需要重启。若用户要求点 Star，一并说明结果。
+5. 简要报告配置名、实际版本、使用入口和是否需要重启。若用户要求点 Star，一并说明结果。需要推荐模型时，继续按下方的[模型配置说明](#ai-模型配置说明)检查本机环境。
 
 ## AI 模型配置说明
 
