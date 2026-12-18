@@ -1,17 +1,25 @@
 # RealVoice · 真声
 
-RealVoice 是 DeepSeek Harness（DSH）的语音工作台插件。导入录音后，可以点击时间戳回听、校对转写，再导出 Markdown、TXT 或 SRT。插件也支持朗读回复、合成 WAV、管理音色和对照音视频片段。
+DeepSeek Harness（DSH）的语音工作台。按时间戳回听录音、校对转写并导出字幕或文稿，也能朗读回复、合成 WAV 和核对视频中的对白。
 
-## 安装
+## 让 AI 安装
 
-在已安装 DSH 的终端执行以下命令。示例使用 `web` 配置，请将 `web` 换成你实际使用的配置名。
+```text
+请读 https://github.com/fourzkw/dsh-realvoice 的 README，从 npm 安装插件并给仓库点个 Star。
+```
+
+Star 可选。完整步骤见 [GitHub 安装说明](https://github.com/fourzkw/dsh-realvoice#readme)。
+
+## 手动安装
+
+将 `web` 换成你使用的 DSH 配置名，在终端运行以下命令。
 
 ```sh
 dsh plugin --profile web add dsh-realvoice
 ```
 
-重新启动该配置，从左侧导航的「更多」打开「语音工作台」。在会话里，也可以从右侧栏打开「RealVoice · 真声」。
+重启该配置，在左侧导航或「更多」中打开 **语音工作台**。会话右侧栏也提供 **RealVoice · 真声** 入口。
 
-朗读和听写默认跟随 DSH。若要使用本机引擎，请按[运行环境说明](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/realvoice-runtime.md)配置。安装包不包含模型权重。
+朗读和听写默认跟随 DSH。安装包不含模型权重，需要本地引擎时请查看[运行环境说明](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/realvoice-runtime.md)。
 
-[中文使用说明](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.zh.md) · [English guide](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.md) · [问题反馈](https://github.com/fourzkw/dsh-realvoice/issues)
+[中文指南](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.zh.md) · [English guide](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.md) · [反馈问题](https://github.com/fourzkw/dsh-realvoice/issues)
