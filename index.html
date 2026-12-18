@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>网球声画重建 · RealVoice 真声</title>
+<meta name="description" content="听一次击球，看一段球路。对照 28 秒网球原片、俯视图和侧视图，逐个回看 37 个声画节点。">
+<meta name="theme-color" content="#07101c">
+<meta property="og:title" content="网球声画重建 · RealVoice 真声">
+<meta property="og:description" content="从击球声、落地声到一整个回合的球路。同步查看视频、声音时间轴和轨迹拟合结果。">
+<link rel="icon" href="./ball.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./court.css">
+</head>
+<body>
+<noscript>请在浏览器中启用 JavaScript，或<a href="./rally.mp4">直接播放原片</a>。</noscript>
+<main class="shell">
+  <header class="hero">
+    <div class="brandline">
+      <div class="brand">
+        <span class="ball-logo" aria-hidden="true"></span>
+        <span>REALVOICE · 真声</span>
+        <span class="divider"></span>
+        <span style="color:#839ab0;font-weight:500">声画分析案例</span>
+      </div>
+      <a class="repo-link" href="https://github.com/fourzkw/dsh-realvoice" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12v8h16v-8M5 4h5m4 0h6v6M20 4l-9 9" stroke-linecap="round" stroke-linejoin="round"/></svg>GitHub 仓库</a>
+    </div>
+    <div class="hero-row">
+      <div class="hero-title">
+        <h1>网球声画重建<span> · 37 个节点</span></h1>
+        <p class="hero-sub">播放原片，听一听球拍触球和球落地的声音。点击时间轴上的节点回看。<strong>金色实线</strong>标出球已飞过的路径，虚线预览这一段的剩余球路。轨迹与高度均为拟合估计。</p>
+      </div>
+      <div class="hero-stats" aria-label="数据概览">
+        <div class="hero-stat"><b>28.06 s</b><small>原片时长</small></div>
+        <div class="hero-stat"><b>580<small style="display:inline;font-size:10px;margin-left:2px">/674</small></b><small>检出球心的采样帧</small></div>
+        <div class="hero-stat"><b>17<small style="display:inline;font-size:10px;margin-left:2px">+20</small></b><small>击球 / 落地节点</small></div>
+        <div class="hero-stat"><b>16</b><small>其他声音候选</small></div>
+      </div>
+    </div>
+  </header>
+
+  <section class="top-grid" aria-label="原始视频与全回合拟合重建左右对照">
+    <article class="panel video-panel">
+      <div class="panel-head">
+        <div class="head-left"><div class="eyebrow">01 / ORIGINAL FOOTAGE</div><h2 id="videoModeTitle">原片回放</h2></div>
+        <div class="video-head-meta">
+          <span class="pill gold" id="videoModePill"><span class="dot"></span>叠加：仅当前段</span>
+          <span class="pill mono" id="frameTag">FRAME 0001</span>
+        </div>
+      </div>
+      <div class="video-stage" id="videoStage" role="button" tabindex="0" aria-label="播放或暂停网球原片">
+        <canvas id="videoCanvas" width="1600" height="900" aria-label="原始视频画面，只叠加当前段金色已走球路、该段剩余虚线预览与当前位置高亮"></canvas>
+        <div class="video-loader" id="videoLoader"><i></i><span>正在载入网球原片…</span></div>
+        <div class="overlay-legend" id="overlayLegend" aria-hidden="true">
+          <span><i class="ol-line solid"></i>当前段已走部分</span>
+          <span><i class="ol-line dashed"></i>当前段剩余预览</span>
+          <span><i class="ol-dot"></i>拟合球心投影（非检测框）</span>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="transport">
+          <button class="icon-btn" id="prevEvent" title="上一节点（←）" aria-label="上一节点"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zm3.5 7L18 5v14z"/></svg></button>
+          <button class="icon-btn" id="playBtn" title="播放 / 暂停（空格）" aria-label="播放"><svg viewBox="0 0 24 24" id="playIcon"><path d="M8 5v14l11-7z"/></svg></button>
+          <button class="icon-btn" id="nextEvent" title="下一节点（→）" aria-label="下一节点"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM6 5l9 7-9 7z"/></svg></button>
+          <div class="timecode"><strong id="curTime">00:00.000</strong><span>/ 00:28.062</span></div>
+          <div class="transport-right">
+            <button class="overlay-toggle" id="overlayToggle" type="button" role="switch" aria-checked="true" title="关闭：隐藏原片上的当前段球路与位置高亮，查看纯净原始视频"><span class="ot-track" aria-hidden="true"><i></i></span><span>叠加当前段</span></button>
+            <div class="select-wrap"><select id="speed" title="播放速度" aria-label="播放速度"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1.0×</option><option value="1.5">1.5×</option><option value="2">2.0×</option></select></div>
+            <button id="muteBtn" title="切换原片声音">原片声音：开</button>
+          </div>
+        </div>
+        <div class="scrub-wrap">
+          <div class="scrub-marks" id="scrubMarks"></div>
+          <input id="scrubber" type="range" min="0" max="28.062012" step="0.001" value="0" aria-label="视频进度（秒）">
+        </div>
+        <div class="event-feedback"><div class="event-caption" id="controlEvent">点击播放，或从时间轴选取一个节点</div><a href="#sound-events">声音时间轴 ↓</a></div>
+      </div>
+    </article>
+
+    <aside class="side-col recon-col" aria-label="同步重建与当前定位">
+      <article class="panel live-strip" aria-label="当前同步状态">
+        <div class="live-time-block">
+          <div class="eyebrow">LIVE POSITION · 同步定位</div>
+          <div class="live-time"><span id="heroTime">00:00.000</span></div>
+          <div class="live-sub"><span class="pill" id="playStatePill"><span class="dot" style="background:#7a91a8;box-shadow:none"></span>已暂停</span><span>FRAME <b id="frameNo">0001</b></span></div>
+        </div>
+        <div class="now-event next" id="nowEvent"></div>
+        <div class="live-coords">
+          <div class="coords">
+            <div><span>X / m</span><b id="cx">—</b></div>
+            <div><span>Y / m</span><b id="cy">—</b></div>
+            <div><span>高度 Z / m</span><b class="gold" id="cz">—</b></div>
+          </div>
+          <div class="coord-note" id="coordNote">原点：网带中点地面；X→画面右，Y→远端白衣；X/Y/Z 为拟合情景，不是直接测量。</div>
+        </div>
+      </article>
+
+      <article class="panel chart-panel chart-top">
+        <div class="panel-head">
+          <div class="head-left"><div class="eyebrow">02 / TOP VIEW</div><h2>球场俯视图</h2></div>
+          <span class="pill gold" id="topSegTag">待开始 H00 → B00</span>
+        </div>
+        <div class="chart-wrap"><canvas id="topCanvas" aria-label="球场俯视图，只显示当前段的拟合平面路径、当前球心和该段端点"></canvas></div>
+        <div class="chart-foot"><span class="legend-inline"><i class="li-dot"></i>当前段击球点</span><span class="legend-inline"><i class="li-ring"></i>当前段落点</span><span><b>金实线 / 虚线</b>：当前段已走 / 剩余</span><span>仅当前段，模型 X–Y</span></div>
+      </article>
+
+      <article class="panel chart-panel chart-side">
+        <div class="panel-head">
+          <div class="head-left"><div class="eyebrow">03 / SIDE VIEW</div><h2>球场侧视图</h2></div>
+          <span class="pill gold" id="sideSegTag">待开始 H00 → B00</span>
+        </div>
+        <div class="chart-wrap"><canvas id="sideCanvas" aria-label="球场纵深-高度侧视图，只显示当前段的拟合弧线、当前球心和该段端点"></canvas></div>
+        <div class="chart-foot"><span><b>横轴</b> 纵深 Y，球网在 0</span><span><b>竖轴</b> 拟合高度 Z，纵向放大</span><span>仅当前段；过网刻度为模型推导</span></div>
+      </article>
+    </aside>
+  </section>
+
+  <section class="panel timeline-panel" id="sound-events" aria-label="声音事件时间轴">
+    <div class="panel-head">
+      <div class="head-left"><div class="eyebrow">04 / SYNCHRONIZED EVENT TIMELINE</div><h2>声音时间轴</h2></div>
+      <div class="tl-head-right">
+        <span class="tl-key"><i></i>击球类峰 H（17 纳入拟合）</span><span class="tl-key cyan"><i></i>落地类峰 B（20 纳入拟合）</span><span class="tl-key other"><i></i>其他 / 未建模（16）</span>
+        <span class="mono" style="color:#6e859d">底图：归一化总能量包络</span>
+      </div>
+    </div>
+    <div class="timeline-scroll" id="timelineScroll">
+      <div class="timeline-inner">
+    <div class="timeline" id="timeline" tabindex="0" role="group" aria-label="可点击的同步声音事件时间轴">
+      <canvas id="waveCanvas"></canvas>
+      <div class="timeline-marks" id="timelineMarks"></div>
+      <div class="tl-playhead" id="playhead"></div>
+    </div>
+    <div class="timeline-axis" id="timelineAxis"></div>
+      </div>
+    </div>
+    <div class="tl-instructions"><span><b><span class="swipe-tip">左右滑动时间轴，轻点节点回看。</span><span class="mouse-tip">点击时间轴或拖动上方进度条</span></b><span class="mouse-tip">定位。键盘 <span class="mono">空格</span> 播放，<span class="mono">← →</span> 跳节点。</span></span><span>时刻为时间轴音频峰值；声学类别不等于人工确认的物理动作</span></div>
+  </section>
+
+  <section class="lower-grid" aria-label="声音事件索引">
+    <article class="panel log-panel">
+      <div class="panel-head">
+        <div class="head-left"><div class="eyebrow">05 / EVENT INDEX</div><h2>声音节点索引 <span id="listCount" style="color:#6f879e;font:500 11px var(--mono);margin-left:3px">53</span></h2></div>
+        <span class="pill">点击定位 · 同步原片与右侧拟合视图</span>
+      </div>
+      <div class="filters" id="filters">
+        <button class="filter-btn active" data-filter="all">全部</button>
+        <button class="filter-btn" data-filter="hit">击球类峰 · 17</button>
+        <button class="filter-btn" data-filter="bounce">落地类峰 · 20</button>
+        <button class="filter-btn" data-filter="other">其他 / 未建模 · 16</button>
+      </div>
+      <div class="event-list" id="eventList" tabindex="0" aria-label="事件列表"></div>
+    </article>
+  </section>
+
+  <section class="method-section" aria-label="证据分层、拟合限制与逐次击球参数表">
+    <div class="method-head">
+      <div><div class="eyebrow">06 / EVIDENCE LEDGER</div><h2>如何从声音和画面重建球路</h2></div>
+      <p>同一段视频里，像素位置和音频峰值可直接回查；平面坐标经过球场透视模型；高度还需相机与运动假设。原片与两张球场图仅显示当前段，可关闭原片叠加对照。显示的是模型投影，不是逐帧三维实测，也不应当作精确落点或过网净空数据。</p>
+    </div>
+    <div class="method-grid">
+      <div class="method-card">
+        <div class="mc-top"><span class="mc-index">01</span><h3>实际观测 · 可从原片复核</h3><span class="mc-tag">OBSERVED</span></div>
+        <p><strong>视频：</strong>1920 × 1080、24 fps。颜色/形状球心追踪保留 <strong>580</strong> 个采样时标，约 <strong>94</strong> 帧缺失或未通过筛选；这些是图像观测。模型路径另行插值或拟合，未检出帧上的模型点不是观测点。</p>
+        <p><strong>声音：</strong>RealVoice 音频线索与本机 48 kHz 波形的小窗能量、频带及瞬态节律分析，保留 <strong>53 个峰值时刻</strong>。其中 17 个击球类、20 个落地类声学峰用于提供轨迹节点时刻；其余 16 个为其他瞬态或未纳入拟合的候选。类别是算法判断，时刻是音频峰，均不是直接看到的物理触球/触地瞬间。</p>
+      </div>
+      <div class="method-card cyan">
+        <div class="mc-top"><span class="mc-index">02</span><h3>平面位置 · 透视几何推算</h3><span class="mc-tag">GEOMETRY</span></div>
+        <p>用球场可见边线建立平面单应矩阵，定义近似场地坐标：网中点地面为原点，<code>X → 画面右</code>、<code>Y → 远端</code>，球网近似在 <code>Y = 0</code>。单应矩阵只负责像平面到地面的映射，不能确定空中球的高度。</p>
+        <p><strong>X/Y 是受透视约束的模型值</strong>：先由单目相机射线与节点高度/落地条件求三维点，再投影到俯视图。越靠远端、越接近边线，像素误差对坐标的放大越显著；声峰附近的球心检测也会跳过遮挡或混色帧。因此落点环与击球标记是近似拟合定位，不是精确测量。</p>
+      </div>
+      <div class="method-card coral">
+        <div class="mc-top"><span class="mc-index">03</span><h3>三维弧线 · 受假设约束的推算</h3><span class="mc-tag">SCENARIO MODEL</span></div>
+<p>将全回合建模为竖直匀重力 <code>g = 9.81 m/s²</code> 的连续弹道，落地节点约束 <code>Z = 0</code>；每次击球的接触位置、时刻、高度以及每次反弹后的速度由像素射线残差与强正则共同拟合。发球高度以约 2.55 m 为先验，其余击球以约 1.03 m 为中心并向过低高度施加惩罚，但这些是<strong>软约束</strong>，不是人体测量或硬边界。本版仍有 H06、H10、H12、H14 拟合接触高度低于 0.45 m，不能当作真实击球高度。</p>
+<p>模型包含回弹恢复系数、水平速度衰减、方向连续性、过网高度与时间窗等正则项，并对预设的四段允许两次落地。它们只是<strong>拟合假设</strong>，没有实测球速、旋转、空气阻力、马格努斯力、拍面弹性或球网碰撞。单目像素在高度与纵深之间存在歧义：本版相对 580 个追踪帧的径向残差均方根约 33.58 px、中位 12.57 px、P95 86.28 px、最大 154.68 px；有 8 次回弹的恢复系数高于设计软界 0.94（最大约 0.988）。因此它只是与像素较贴近的一种不唯一情景，既不是完整物理仿真，也不是高精度坐标答案。</p>
+      </div>
+    </div>
+    <div class="method-callout"><span class="warn">!</span><div><b>不要把拟合结果当成测量：</b>这些轨迹在选定假设下尽量贴合像素和声学节点，但模型并未被独立三维数据验证。低速回球、反弹能量、单/双落地判定和击球高度对残差很敏感；表中数值可能出现不合理的低触球或反常反弹，它们揭示的是模型局限，而非球员真实动作。H00 发球接触、H17 之后的抬球及所有“疑似脚步/摩擦”的瞬态都没有足够证据确定；H17 与 B20 仅列作未纳入拟合的声学候选，不连接成球路。音频类别来自频带与节律相关性，不是人工听辨或独立语义识别。</div></div>
+
+    <details class="shot-details" open>
+      <summary>逐次击球 · 全回合联合拟合表（17 个击球类节点）<span class="sum-tip">音峰 → 拟合接触时刻；全部数值为模型输出</span></summary>
+      <div class="table-wrap"><table id="shotTable">
+        <thead><tr><th>节点</th><th>音频时刻 / 类型</th><th>方向</th><th>假定击球高度</th><th>过网高度†</th><th>较网顶净空†</th><th>推算击球点 (X, Y) / m</th><th>首落点 (X, Y) / m</th><th>落点后最高†</th><th>飞行时长</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <p class="table-note">† 全部位置、高度、落点、反弹峰值、恢复系数、水平速度比、过网高度与净空均为联合拟合输出，非实测。<b>净空</b> = 球心拟合高度 − 1.07 m 网顶参考；负值表示拟合球心低于网顶，可能与软约束、测量误差或模型不适配有关。方向指相邻击球节点的 X–Y 拟合走势。飞行时长是两个拟合时刻之差，不是物理接触间隔。每段的“落地”可有一个或两个模型反弹；JSON 中保留每次事件的证据等级、拟合值与不确定性说明。</p>
+    </details>
+    <footer class="site-footer"><span><b>RealVoice 案例</b> · RealVoice 声画线索 + 逐帧球心追踪 + 球场单应 + 全回合连续弹道拟合</span><span><a href="https://github.com/fourzkw/dsh-realvoice#安装" target="_blank" rel="noopener noreferrer">安装 RealVoice ↗</a></span></footer>
+  </section>
+</main>
+<video id="sourceVideo" preload="auto" playsinline src="./rally.mp4"></video>
+<script src="./data.js"></script>
+<script src="./replay.js"></script>
+</body>
+</html>
