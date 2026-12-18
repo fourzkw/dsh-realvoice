@@ -50,7 +50,7 @@
       </div>
       <div class="video-stage" id="videoStage" role="button" tabindex="0" aria-label="播放或暂停网球原片">
         <canvas id="videoCanvas" width="1600" height="900" aria-label="原始视频画面，只叠加当前段金色已走球路、该段剩余虚线预览与当前位置高亮"></canvas>
-        <div class="video-loader" id="videoLoader"><i></i><span>正在载入网球原片…</span></div>
+        <div class="video-loader" id="videoLoader" role="status"><i></i><span>正在载入网球原片…</span></div>
         <div class="overlay-legend" id="overlayLegend" aria-hidden="true">
           <span><i class="ol-line solid"></i>当前段已走部分</span>
           <span><i class="ol-line dashed"></i>当前段剩余预览</span>
@@ -189,6 +189,6 @@
 </main>
 <video id="sourceVideo" preload="auto" playsinline src="./rally.mp4"></video>
 <script src="./data.js"></script>
-<script src="./replay.js"></script>
+<script src="./replay.js?v=2"></script>
 </body>
 </html>

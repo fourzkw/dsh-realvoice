@@ -605,8 +605,30 @@
   }
 
   function bindEvents() {
+    const loader = $('videoLoader');
+    let loadingTimer;
+    function showBuffering() {
+      clearTimeout(loadingTimer);
+      loadingTimer = setTimeout(() => {
+        if (video.error || (!video.seeking && video.readyState >= 3)) return;
+        loader.querySelector('span').textContent = video.seeking
+          ? '正在载入 ' + fmtTime(video.currentTime) + ' 附近的画面…'
+          : '正在缓冲原片…';
+        loader.classList.remove('ready');
+      }, 200);
+    }
+    function hideBuffering() {
+      if (video.error || video.seeking || video.readyState < 2) return;
+      clearTimeout(loadingTimer);
+      loader.classList.add('ready');
+    }
+    video.addEventListener('seeking', showBuffering);
+    video.addEventListener('waiting', showBuffering);
+    video.addEventListener('seeked', hideBuffering);
+    video.addEventListener('canplay', hideBuffering);
+    video.addEventListener('playing', hideBuffering);
     const loaded = () => {
-      $('videoLoader').classList.add('ready');
+      hideBuffering();
       F.t = clampTime(video.currentTime || 0);
       updateTimeUI(F.t); drawAll(F.t);
     };
@@ -617,7 +639,11 @@
     video.addEventListener('seeked', () => { if (!video.paused) return; const t = video.currentTime; if (t <= DURATION + .03) { F.t = t; updateTimeUI(t); drawAll(t); } });
     video.addEventListener('play', () => { F.phase = ''; updatePlayState(); cancelAnimationFrame(F.tick); F.tick = requestAnimationFrame(loop); });
     video.addEventListener('pause', () => { updatePlayState(); F.t = clampTime(video.currentTime); updateTimeUI(F.t); drawAll(F.t); });
-    const showError = () => { const el = $('videoLoader'); el.classList.remove('ready'); el.innerHTML = '<span>无法加载原片。请刷新页面重试，或 <a href="./rally.mp4">直接查看视频</a>。</span>'; };
+    const showError = () => {
+      clearTimeout(loadingTimer);
+      loader.classList.remove('ready');
+      loader.innerHTML = '<span>无法加载原片。请刷新页面重试，或 <a href="./rally.mp4">直接查看视频</a>。</span>';
+    };
     video.addEventListener('error', showError);
     if (video.error) showError();
     else if (video.readyState >= 2) loaded();
