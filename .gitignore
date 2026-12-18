@@ -1,0 +1,49 @@
+# Local workbench state and evaluation artifacts
+.audio-workbench/
+.eval/
+/RealVoice-视频样本/
+/audio-workbench.html
+/_client_rec.js
+voices.json
+asr-engine.json
+tts-engine.json
+rvc-engine.json
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.key
+*.p12
+
+# Dependencies, caches and packages
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+*.tgz
+*.log
+
+# Recordings, video and model weights
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.opus
+*.aac
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.gguf
+*.bin

@@ -1,0 +1,102 @@
+# RealVoice for DeepSeek Harness
+
+Read replies with a local voice, turn supplied text into a WAV file, and compare sounds with video frames on the same timeline. The panel uses Chinese labels.
+
+## Memory and local models
+
+Ask the assistant to prewarm Gemma, V5 Turbo, Paraformer or Fun-ASR-Nano without submitting audio or text for processing. If memory runs low, the assistant can choose one idle model to release, check available memory again and retry. A blocked background task started by the assistant can wake its original chat and trigger a model call. Scans resume from the last saved window. Transcription and synthesis restart from the beginning. Recovery allows up to two releases and two retries per task.
+
+Open **模型管理 → 本机模型与内存** and choose **查看内存与模型** to see available memory and commit headroom. Select **释放闲置模型** or ask the assistant to release a specific idle model. Loading and busy models are skipped. RealVoice keeps resident models loaded through idle time and memory pressure. If a scan pauses, select **继续扫描** once memory is available to resume from the last saved window. See [local runtime settings](./realvoice-runtime.md).
+
+## First use
+
+Open **语音工作台** in the left navigation. Look under **更多** if the entry is unpinned. You can use the workbench without opening a chat. Under **语音交互**, read-aloud and dictation initially follow DSH.
+
+Choose the **RealVoice · 真声** waveform icon in the right sidebar to open the same library. Import a chat attachment from **录音与分析** in the sidebar of its original chat. Start a voice call with the waveform button beside the dictation microphone.
+
+| Goal | How to use it |
+| --- | --- |
+| Read a reply | Under **朗读**, set **朗读引擎** to **GPT-SoVITS V5 Turbo**. Choose the voice and speed directly below it and preview the result. Use the existing read and stop actions on the reply. |
+| Dictate into a draft | Choose local SenseVoice or a configured local FunASR engine under **听写 → 听写引擎**. Use the original microphone. Review the inserted text before sending. |
+| Start a voice conversation | Click the waveform beside the dictation microphone in the message box. A pause sends the recognized text to this chat and keeps your draft intact. Click the button again or press Esc to end the conversation. |
+| Create a file | Paste the exact script in **语音合成** and select **合成语音**. Or ask the assistant to turn the supplied text into a single downloadable WAV. |
+| Check a recording or video | Attach a file and ask which came first, a beep or a visible change. Specify a time range. Click the level graph, a transcript timestamp or a frame time to review the clip. |
+
+Choose **跟随 DSH** to restore either channel independently. Disabling RealVoice releases its runtime overrides. The host owns placement, permissions, playback and cancellation. File creation and media tools remain available when official speech controls are disabled.
+
+## Automatic warm-up at startup
+
+In **语音交互**, turn on **启动时自动预热** under a supported engine. Each switch defaults to off and is saved with the current DSH profile. At the next start, RealVoice warms only the enabled engines selected for read-aloud, dictation or voice conversations. Shared engines get one switch and one warm-up. Changing the switch leaves current activity alone.
+
+- V5 Turbo uses memory and, on CUDA, GPU memory. You can cancel warm-up or release the model. The switch will not reload a released model during the same session.
+- SenseVoice wakes only a cached model. Warm-up never downloads a SenseVoice model, opens the microphone or sends audio.
+- Managed Paraformer and Fun-ASR-Nano workers support warm-up and manual release. Start any separately configured local HTTP service yourself. Cloud providers and one-shot commands have no startup switch.
+
+## Voices and files
+
+- Loading local V5 Turbo for the first time can take tens of seconds. A manual switch to RealVoice read-aloud starts preparation. Mixed Chinese and English speech can use optional bilingual warm-up. After restarting DSH, use **预热 V5 Turbo** to warm it up. V5 Turbo stays in memory after warm-up and synthesis, including GPU memory when using CUDA. Choose **释放模型** to free it. Disabling the plugin or quitting DSH also releases it.
+- **朗读引擎** offers **跟随 DSH** and **GPT-SoVITS V5 Turbo**. **语音对话 → 对话朗读** offers **沿用朗读设置** and **GPT-SoVITS V5 Turbo**.
+- Choose **沿用朗读设置** to follow the current read-aloud voice and speed. Change or preview the voice in **朗读**. When following DSH, conversations use its current DeepSeek voice and require confirmation before sending text for the first time. If the service is unavailable, select V5 for conversations.
+- Select V5 for conversations to set a separate voice and speed. RealVoice remembers them when you switch back to shared settings. Text-only synthesis uses the V5 read-aloud voice and speed.
+- Text-only synthesis accepts up to 1,200 UTF-16 code units and produces one 48 kHz mono PCM16 WAV. Completed files belong to the current session. Preview and read-aloud audio do not enter creation history.
+- Open **模型管理** and select **复制配置提示词** next to Paraformer, Fun-ASR-Nano or GPT-SoVITS V5 Turbo. Use **接入合成引擎** to add a separate synthesis service.
+- **音色库** groups presets and saved custom voices by engine. Choose **用于合成** to open text-to-speech with both the voice and engine selected.
+- To create a local V5 Turbo voice, import a clean solo recording and open **音色库 → 添加参考音色**. Select 3–10 seconds, check the spoken words, listen to the sample and confirm your rights. Preview the voice before enabling it. You can still play and download previous recordings from synthesis history after disabling the voice.
+- If the local speech recognition model needs a download, select **准备本地模型** above the message box. Once ready, click the waveform again to open the microphone. Switching to dictation or another chat ends the conversation.
+
+## Media and privacy
+
+Under **原声理解**, select an installed Gemma 4 model (E2B, E2B QAT or E4B QAT). The default VRAM budget is 3072 MiB with 1024 MiB kept free. Choose **仅用 CPU** to disable GPU use for Gemma. The budget is a target and other applications can change available memory. Managed ASR and synthesis can also select a device at startup. **模型管理** shows the device after loading. Temporary media stays under the workbench bootstrap directory and model caches stay with their respective runtimes.
+
+Under **模型管理 → 原声理解**, choose local Gemma 4 E2B or a custom loopback audio service. Audio understanding is off by default. Open **回听与校对 → 原声分析与检索** to analyze 5–60 seconds from the playhead, compare measured events and anonymous turns on a timeline, or search edited transcripts and previously reviewed sounds. Choose **本机证据分析** to review evidence with the audio model off. When you run **本机原声分析**, missing event markers or a model request can trigger up to two shorter checks totaling at most 15 seconds. Turn off **自动复听核对** to skip them. Semantic search and speaker diarization use separate offline models. See [setup and data handling](./audio-understanding.md). Labels are local to one clip. Treat descriptions as estimates and check playback.
+
+Choose **整段扫描与原声检索** to scan a track in overlapping windows. Resume from the last committed window after a pause or restart. The local index links anonymous turns across windows, supports sound examples and text prompts, and records tempo and music changes. Vocal masking estimates are optional. Preview or save separate vocal and backing tracks for up to 30 seconds. Clear the local index from the same panel. Video attachments can use sound-triggered frame sampling in chat. See [components and storage](./audio-understanding.md).
+
+Optional live-call sound hints use local processing. The conversation receives short labels with the recognized text.
+
+A single source can be up to 500 MiB and four hours. Select a recording from the current library or an audio, MP4 or WebM attachment from this chat. Long ranges are paginated. Follow-up questions can focus on a particular track, timestamp or frame rate.
+
+The tested DSH tool channel carries text and images. The model receives local transcripts, level and pitch estimates, low-level periods, stable tones, isolated level spikes, optional sound classification and actual frames when supported. A short peak cue starts playback up to 150 ms early so you can hear the onset. Audio playback is for user review only. Event labels are candidates over intervals. A pitch estimate on mixed audio cannot identify a speaker or establish their emotion.
+
+Recordings can be corrected and exported under **录音与分析** as TXT, Markdown or SRT.
+
+## Library
+
+Recordings, transcripts and generated audio share one library under `audio-workbench` in the DSH data folder. You can choose another location under **设置 → 存储与目录**. Switching chats or workspaces keeps this library and running tasks. Chat tools can query its recordings and transcripts. Raw attachments remain scoped to the original chat. Importing an attachment creates a separate library recording.
+
+Changing the library folder leaves existing files in place. Select the previous folder to access them again. The model cache has its own location setting.
+
+## Speaking during a call
+
+Use the waveform for hands-free sending. Use the dictation microphone to review text before sending. The call bar shows listening, recognition backlog, submission and playback. Wear headphones to reduce echo.
+
+- **Smart interruptions** are the default. While the Agent is busy, ordinary additions steer the next step. Explicit follow-ups such as “after this, write a summary” enter the native queue. Edit, remove or promote them there. When idle, speech sends an ordinary message. Use the call bar to choose **即时引导** (steer) or **排队执行** (queue) for this call. Set a persistent preference under **语音对话 → 忙碌时**.
+- **Playback** stops when you start speaking. New answers in the same turn can play once DSH admits your input. Say “stop reading” to silence playback or “hang up” to end the call. If interruption is disabled, playback gates speech detection. Use the pause button to resume later.
+- **Voice cancellation** is off by default. With **语音停止当前轮次** enabled, say “cancel this turn” or “stop generating, instead list the headings”. The redirect requires a confirmed user cancellation of the original turn and a clear Inbox. Review retained messages if prompted. Independent transcription and synthesis jobs have their own cancel controls. Stopping does not undo completed work. Speech recognition can make mistakes. The local rules recognize a limited set of Chinese and English phrases.
+- **Continuous merging** starts recognition after 500 ms of silence and submits after 1200 ms, both measured from the last speech. Speaking again resets the deadline. Capture continues during recognition and submission. Adjust sensitivity and both thresholds in voice settings, or turn merging off for separate messages.
+- **Call prompt** is an editable style preference saved in this DSH profile. Clear the field and save to disable it. It applies only to the connected chat. The next model step withdraws the preference after hangup. Lost connections expire within about ten seconds. Prior requests and session history may retain the text. Keep secrets out of this field. Saving voice settings ends the current call.
+- Switching chats, starting dictation, hiding the page, disconnecting or disabling the plugin releases the microphone. Unclear batches are withheld. On overload, recognition errors or uncertain delivery, check the chat before trying again. RealVoice never automatically resends the text.
+
+## Workbench and chat sidebar
+
+The workbench shows **语音交互**, **录音与分析**, **语音合成**, **音色库** and **模型管理** on the left, with **设置** at the bottom. On wide screens, you can edit a script alongside its synthesis history.
+
+The chat sidebar and narrow windows show four task tabs. Use the chip button for model management and the gear for settings. The two entry points remember their locations separately and share the same library. Links from a task open the relevant model group. Use the back arrow to return to the task.
+
+Choose a recording title to transcribe and edit it, or select **分析** beside it to open audio analysis and search. Transcription, analysis and level measurements share the player. In **原声分析与检索**, follow **配置引擎** to **原声理解** and return without losing your question or clip length.
+
+## Installation
+
+When upgrading, first disable **语音工作台**, leave its data in place and then enable RealVoice. The packages share entry identifiers and storage. Tested with the DSH Web profile on 0.3.0-rc.4 for Windows x64.
+
+Paste the model-specific prompt into an AI assistant with access to the DSH Host. It points to the [bundled setup skill](../skills/realvoice-setup/SKILL.md), the effective profile and a local test. The plugin only copies the prompt. It does not send the text or install software. Use **重新检测** when setup finishes, then select the model for dictation, transcription or read-aloud.
+
+RealVoice runs inference on the DSH Host computer. Optional sound tagging and FFmpeg still require separate installation.
+
+DSH manages DeepSeek credentials and service availability. RealVoice asks before the first cloud upload of audio for recognition and, separately, text for synthesis. Cloud use may incur charges. Selecting an engine alone sends nothing. Cancelling sends nothing. Existing confirmations carry over.
+
+Each choice applies to voice conversations, the workbench and chat tools. Automatic playback and tools cannot confirm on your behalf. You can confirm cloud synthesis when starting a voice conversation or generating audio under **语音合成**. To withdraw a choice, open **设置 → 隐私与授权** and choose **语音识别** for audio or **语音合成** for text. This cancels the corresponding cloud jobs. DSH's own speech controls keep their original settings.
+
+Configured remote engines receive their inputs. Text, frames and analysis returned to the conversation can reach the selected chat model.
+
+[Local runtime](./realvoice-runtime.md) · [Synthesis and reference voices](./tts-engine.md) · [Transcription](./asr-engine.md)

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "RealVoice · 真声",
+    "description": "在输入框里听写或开启语音对话，朗读回复，用 GPT-SoVITS V5 Turbo 合成语音，按时间查看录音和视频中的对白、声音与画面。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

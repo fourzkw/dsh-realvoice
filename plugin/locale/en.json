@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "RealVoice",
+    "description": "Dictate or start a voice conversation in the message box, read replies aloud, synthesize speech with GPT-SoVITS V5 Turbo, and review recordings and video by timestamp.",
+    "detail": "docs/DETAIL.md"
+  }
+}

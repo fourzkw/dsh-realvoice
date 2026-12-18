@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Audio workbench">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#2f6bff"/>
+  <g stroke="#ffffff" stroke-width="4" stroke-linecap="round">
+    <path d="M16 30v4"/>
+    <path d="M23 24v16"/>
+    <path d="M30 18v28"/>
+    <path d="M37 22v20"/>
+    <path d="M44 26v12"/>
+    <path d="M51 30v4"/>
+  </g>
+</svg>

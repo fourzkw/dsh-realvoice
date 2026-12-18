@@ -1,0 +1,48 @@
+{
+  "name": "dsh-realvoice",
+  "version": "0.26.0",
+  "private": true,
+  "description": "RealVoice for DeepSeek Harness. A standalone audio workbench for transcription and synthesis, with optional chat and voice controls.",
+  "type": "module",
+  "exports": {
+    ".": "./host/index.js",
+    "./native": "./host/native.js",
+    "./client": "./client/index.js",
+    "./speech": "./host/speech.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "host/*.js",
+    "!host/rvc*.js",
+    "client/*.js",
+    "tools/cuda_budget.py",
+    "tools/asr/*.py",
+    "tools/tts/*.py",
+    "skills/realvoice-setup/SKILL.md",
+    "skills/realvoice-setup/references/*.md",
+    "skills/realvoice-setup/scripts/*.mjs",
+    "tools/media/*.py",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "docs/*.md",
+    "!docs/rvc-engine.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
+    }
+  }
+}

@@ -1,0 +1,234 @@
+import { execFile } from 'node:child_process'
+import { promises as fs } from 'node:fs'
+import { freemem } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { isFile, localEnv, runtimeFor, analysisRuntime } from './local-runtime.js'
+import { VoiceError } from './voice-profile.js'
+
+const run = promisify(execFile)
+const probeFile = fileURLToPath(new URL('../tools/media/memory.py', import.meta.url))
+const mib = 1024 * 1024
+export const largeStartMiB = 8192
+const message = '可用内存或系统提交余量不足。可按需释放闲置模型或稍后重试。'
+const deny = text => new VoiceError('system-memory', text || message, 503)
+
+// The values are admission estimates, not measurements of individual processes.
+// Auto device selection can end up on CPU, so budget for that before starting it.
+const estimates = {
+  gemma: 4096, 'e4b-qat': 6144, nano: 4096, paraformer: 3072, v5turbo: 4096,
+  sensevoice: 1024, scan: 1536, stems: 3072, sound: 512, clap: 768, events: 512,
+  speakers: 768, semantic: 768, command: 3072, inference: 256,
+}
+const priorities = { realtime: 0, transcription: 1, background: 2 }
+
+export function memoryPolicy({ physicalMiB, commitMiB }, kind, extraMiB = 0) {
+  const available = Math.min(physicalMiB, commitMiB ?? Infinity)
+  const level = available < 4096 ? 'critical' : available < 6144 ? 'low' : available < largeStartMiB ? 'caution' : 'normal'
+  const cost = estimates[kind]
+  if (!cost || !Number.isFinite(available) || !Number.isFinite(extraMiB) || extraMiB < 0) throw deny()
+  const requiredMiB = Math.max(cost >= 2048 ? largeStartMiB : kind === 'inference' ? 4096 : 6144,
+    4096 + cost + Math.ceil(extraMiB))
+  return { level, requiredMiB, allowed: available >= requiredMiB }
+}
+
+async function windowsReader(store) {
+  const local = await runtimeFor(store)
+  const speakers = await analysisRuntime(store, 'speakers')
+  const cfg = local?.config
+  const candidates = [cfg?.acoustics, cfg?.tts, cfg?.asr?.paraformer, cfg?.asr?.nano]
+    .map(c => [local, c]).concat([[speakers, speakers?.config.speakers]])
+  for (const [runtime, section] of candidates) {
+    const python = runtime?.locate(section?.python)
+    if (await isFile(python)) return { command: python, args: ['-I', '-B', '-S', probeFile], root: runtime.root }
+  }
+  // A DSP-only installation does not require a Python runtime.
+  const command = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  return { command, root: store.bootstrap, args: ['-NoProfile', '-NonInteractive', '-Command',
+    "$m=Get-CimInstance -ClassName Win32_PerfRawData_PerfOS_Memory -ErrorAction Stop; if($m.CommitLimit -gt 0){'{0} {1}' -f $m.AvailableBytes,([int64]$m.CommitLimit-[int64]$m.CommittedBytes)}"] }
+}
+
+export function systemProbe(store) {
+  let reader
+  return async () => {
+    const physicalMiB = Math.floor(freemem() / mib)
+    if (process.platform !== 'win32') {
+      // Linux only enforces CommitLimit when strict overcommit accounting is on.
+      if (process.platform === 'linux') {
+        const info = await fs.readFile('/proc/meminfo', 'utf8')
+        const kb = name => Number(info.match(new RegExp('^' + name + ':\\s+(\\d+)', 'm'))?.[1])
+        const strict = (await fs.readFile('/proc/sys/vm/overcommit_memory', 'utf8')).trim() === '2'
+        return { physicalMiB: Math.floor(kb('MemAvailable') / 1024),
+          commitMiB: strict ? Math.max(0, Math.floor((kb('CommitLimit') - kb('Committed_AS')) / 1024)) : null }
+      }
+      return { physicalMiB, commitMiB: null }
+    }
+    // Avoid starting any helper if the machine is already critically low.
+    if (physicalMiB < 4096) return { physicalMiB, commitMiB: null }
+    reader ||= await windowsReader(store)
+    try {
+      const { stdout } = await run(reader.command, reader.args, {
+        cwd: reader.root, env: localEnv(reader.root), windowsHide: true, timeout: 4500, maxBuffer: 2048,
+      })
+      const match = /^(\d+)\s+(\d+)$/.exec(stdout.trim())
+      if (!match) throw deny()
+      return { physicalMiB: Math.min(physicalMiB, Math.floor(Number(match[1]) / mib)),
+        commitMiB: Math.floor(Number(match[2]) / mib) }
+    } catch (error) {
+      reader = undefined
+      throw error
+    }
+  }
+}
+
+// One admission queue per Host. Only cold initialization holds the slot. An
+// aborted waiter is removed immediately and never starts a model later.
+export function createModelResources(store, probe = systemProbe(store)) {
+  const queue = []
+  const lifetime = new AbortController()
+  let owner, inFlight, cached, sampled = 0, epoch = 0
+  async function snapshot(fresh = false) {
+    if (!fresh && cached && Date.now() - sampled < 1000) return cached
+    if (!inFlight) {
+      const generation = epoch
+      inFlight = Promise.resolve().then(probe).then(result => {
+        if (![result.physicalMiB, ...(result.commitMiB === null ? [] : [result.commitMiB])]
+          .every(n => Number.isSafeInteger(n) && n >= 0)) throw deny()
+        if (generation === epoch) {
+          sampled = Date.now()
+          cached = result
+        }
+        return result
+      }).catch(() => {
+        cached = undefined
+        throw deny('无法确认本机内存余量，已暂缓模型任务。请检查本机运行环境后重试。')
+      }).finally(() => { if (generation === epoch) inFlight = undefined })
+    }
+    return inFlight
+  }
+  async function check(kind, signal, extraMiB = 0, fresh = false) {
+    lifetime.signal.throwIfAborted()
+    signal?.throwIfAborted()
+    let reading
+    try { reading = await snapshot(fresh) }
+    catch (error) {
+      signal?.throwIfAborted()
+      lifetime.signal.throwIfAborted()
+      throw Object.assign(deny(error.message), { resource: kind, probeFailed: true })
+    }
+    signal?.throwIfAborted()
+    lifetime.signal.throwIfAborted()
+    const policy = memoryPolicy(reading, kind, extraMiB)
+    if (!policy.allowed) throw Object.assign(deny(), { resource: kind, requiredMiB: policy.requiredMiB })
+    return policy
+  }
+  function advance() {
+    if (owner || lifetime.signal.aborted) return
+    const ticket = queue.shift()
+    if (!ticket) return
+    owner = ticket
+    ticket.signal.removeEventListener('abort', ticket.cancel)
+    ticket.resolve()
+  }
+  async function enter(kind, signal, priority = 'background') {
+    const stop = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
+    stop.throwIfAborted()
+    const ticket = { kind, signal: stop, rank: priorities[priority] }
+    await new Promise((resolve, reject) => {
+      ticket.resolve = resolve
+      ticket.cancel = () => {
+        const at = queue.indexOf(ticket)
+        if (at !== -1) queue.splice(at, 1)
+        reject(stop.reason)
+      }
+      // Preserve FIFO order within each class. Never preempt the current owner.
+      const before = queue.findIndex(waiter => waiter.rank > ticket.rank)
+      if (before === -1) queue.push(ticket)
+      else queue.splice(before, 0, ticket)
+      stop.addEventListener('abort', ticket.cancel, { once: true })
+      advance()
+    })
+    const leave = () => {
+      if (ticket !== owner) return
+      epoch++
+      cached = inFlight = owner = undefined
+      advance()
+    }
+    try {
+      await check(kind, stop, 0, true)
+      return leave
+    } catch (error) { leave(); throw error }
+  }
+  async function cold(kind, signal, fn, priority) {
+    const leave = await enter(kind, signal, priority)
+    try {
+      signal?.throwIfAborted()
+      lifetime.signal.throwIfAborted()
+      return await fn()
+    } finally { leave() }
+  }
+  async function status(fresh = false) {
+    const running = { starting: owner?.kind || null, waiting: queue.length }
+    try {
+      const reading = await snapshot(fresh)
+      return { ...running, ...reading, level: memoryPolicy(reading, 'inference').level }
+    } catch { return { ...running, level: 'unknown' } }
+  }
+  return { status, check, enter, cold, dispose: () => lifetime.abort() }
+}
+
+// Short-lived analysis processes share startup admission. They still end with
+// their operation; a resident engine is never selected here for eviction.
+export function startModel(store, kind, signal, fn, priority) {
+  return store?.resources ? store.resources.cold(kind, signal, fn, priority) : fn()
+}
+
+export function modelControls({ store, media, tts, asr, profile }) {
+  async function prepareGemma(signal) {
+    const settings = await profile.get()
+    if (settings.understanding !== 'gemma') {
+      throw new VoiceError('model-disabled', '请先在原声理解设置中启用本机 Gemma。', 409)
+    }
+    // The local server checks its model alias before use. No sample or
+    // generated question is needed to verify that it is ready.
+    await media.localAudio.use(signal, () => {}, settings)
+  }
+  const handlers = {
+    gemma: [media.localAudio.phase, media.localAudio.release, prepareGemma],
+    v5turbo: [() => tts.turboState().phase, tts.releaseTurbo, signal => tts.prepareTurbo({ signal, wait: true })],
+    ...Object.fromEntries(['paraformer', 'nano'].map(id =>
+      [id, [() => asr.phase(id), () => asr.release(id), signal => asr.warmup(id, { managedOnly: true, localOnly: true, signal })]])),
+  }
+  return async function models(action, target, signal = new AbortController().signal) {
+    signal.throwIfAborted()
+    const specific = typeof target === 'string' && Object.hasOwn(handlers, target)
+    if (!['status', 'release', 'prepare'].includes(action) ||
+        (action === 'release' && target !== 'idle' && !specific) || (action === 'prepare' && !specific)) {
+      throw new VoiceError('model-action', '请选择支持的本机模型。')
+    }
+    const released = [], skipped = []
+    if (action === 'prepare') {
+      const [phase, , prepare] = handlers[target]
+      const state = phase()
+      if (state === 'cold') {
+        await prepare(signal)
+        signal.throwIfAborted()
+        if (phase() !== 'ready') throw new VoiceError('model-not-ready', '预热未完成，请查询状态并检查模型配置。', 409)
+      } else if (state !== 'ready') skipped.push(target)
+    }
+    if (action === 'release') {
+      for (const [name, [phase, release]] of Object.entries(handlers)) {
+        if (target !== 'idle' && target !== name) continue
+        const current = phase()
+        if (current === 'ready') {
+          release()
+          released.push(name)
+        } else if (current !== 'cold') skipped.push(name)
+      }
+    }
+    const memory = await store.resources.status(true)
+    const models = Object.fromEntries(Object.entries(handlers).map(([id, [phase]]) => [id, phase()]))
+    return { memory, models, released, skipped, ...(action === 'prepare' ? { prepared: models[target] === 'ready' && !skipped.length } : {}) }
+  }
+}

@@ -1,0 +1,109 @@
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { createInterface } from 'node:readline'
+import { localEnv } from './local-runtime.js'
+import { VoiceError } from './voice-profile.js'
+import { largeStartMiB } from './model-resources.js'
+
+const script = fileURLToPath(new URL('../tools/asr/managed_asr.py', import.meta.url))
+const failure = () => new VoiceError('asr-worker', '本机 FunASR 运行失败，请检查内存和模型配置。', 502)
+
+// Separate workers let each model be warmed or released without affecting the other.
+export function createAsrWorkers(start = spawn, resources) {
+  const workers = new Map()
+  const claims = new Set()
+  let disposed = false
+  function close(worker, error = failure()) {
+    if (workers.get(worker.id) !== worker) return
+    workers.delete(worker.id)
+    worker.lines.close()
+    worker.child.kill()
+    worker.pending?.finish(error)
+  }
+  function launch(entry) {
+    const { id, python, device, root, cudaReserveMiB } = entry
+    const env = localEnv(root, cudaReserveMiB)
+    if (resources && process.platform === 'win32') env.REALVOICE_CPU_START_MIB = String(largeStartMiB)
+    const child = start(python, ['-I', '-B', '-X', 'utf8', '-u', script, id, device], {
+      shell: false, cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env,
+    })
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    const worker = { child, lines, id, root, python, device, cudaReserveMiB, loaded: false }
+    workers.set(id, worker)
+    for (const emitter of [child, child.stdin, child.stdout]) emitter.on('error', () => close(worker))
+    child.on('exit', () => close(worker))
+    lines.on('line', line => {
+      const pending = worker.pending
+      if (!pending) return
+      try {
+        const frame = JSON.parse(line)
+        if (frame.error === 'memory') close(worker, new VoiceError('asr-memory', 'FunASR 可用内存或显存不足或无法确认，请释放其他模型后重试。', 503))
+        else if (frame.error) close(worker)
+        else if (frame.phase) pending.onProgress?.(frame.phase, frame.progress)
+        else if (frame.ok) {
+          worker.loaded = true
+          if (['cpu', 'cuda'].includes(frame.device)) worker.actualDevice = frame.device
+          pending.finish(null, frame.result || { ok: true })
+        }
+      } catch { close(worker) }
+    })
+    return worker
+  }
+  async function request(entry, { signal, audioPath, onProgress } = {}) {
+    if (disposed) throw failure()
+    signal?.throwIfAborted()
+    let worker = workers.get(entry.id)
+    if (worker?.pending) throw new VoiceError('asr-busy', '该模型正在加载或转写，请稍后重试。', 409)
+    if (worker && (worker.root !== entry.root || worker.python !== entry.python || worker.device !== entry.device
+      || worker.cudaReserveMiB !== entry.cudaReserveMiB)) { close(worker); worker = null }
+    if (!worker) worker = launch(entry)
+    if (!audioPath && worker.loaded) return { ok: true }
+    return new Promise((resolve, reject) => {
+      const abort = () => close(worker, signal.reason)
+      const timeout = setTimeout(() => close(worker), (audioPath ? 45 : 10) * 60000).unref()
+      signal?.addEventListener('abort', abort, { once: true })
+      worker.pending = { onProgress, finish(error, value) {
+        signal?.removeEventListener('abort', abort)
+        clearTimeout(timeout)
+        worker.pending = null
+        if (error) reject(error)
+        else resolve(value)
+      } }
+      worker.child.stdin.write(JSON.stringify(audioPath ? { op: 'transcribe', audio: audioPath } : { op: 'prepare' }) + '\n')
+    })
+  }
+  async function run(entry, options = {}) {
+    if (!resources) return request(entry, options)
+    if (claims.has(entry.id)) throw new VoiceError('asr-busy', '该模型正在加载或转写，请稍后重试。', 409)
+    claims.add(entry.id)
+    try {
+      const w = workers.get(entry.id)
+      if (!w?.loaded || w.root !== entry.root || w.python !== entry.python || w.device !== entry.device ||
+          w.cudaReserveMiB !== entry.cudaReserveMiB) {
+        // The prepare acknowledgement marks the end of initialization. Do not
+        // keep the other models waiting for the whole recording to finish.
+        await resources.cold(entry.id, options.signal, () => request(entry, { signal: options.signal }),
+          options.realtime ? 'realtime' : 'transcription')
+      }
+      if (!options.audioPath) return { ok: true }
+      await resources.check('inference', options.signal)
+      if (!workers.get(entry.id)?.loaded) throw failure()
+      return await request(entry, options)
+    } finally { claims.delete(entry.id) }
+  }
+  return {
+    run,
+    phase: id => claims.has(id) || workers.get(id)?.pending ? 'busy' : workers.get(id)?.loaded ? 'ready' : 'cold',
+    loaded: id => Boolean(workers.get(id)?.loaded),
+    device: id => workers.get(id)?.actualDevice,
+    release(id) {
+      const worker = workers.get(id)
+      if (worker?.pending || claims.has(id)) throw new VoiceError('asr-busy', '正在预热或转写，请稍后释放。', 409)
+      if (worker) close(worker)
+    },
+    dispose() {
+      disposed = true
+      for (const worker of workers.values()) close(worker)
+    },
+  }
+}

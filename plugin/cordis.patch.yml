@@ -1,0 +1,34 @@
+- insert:
+    # Register the optional bridge in the same scope as the official services.
+    # The workbench's own providers stay isolated to avoid recursion.
+    - id: realvoice-native
+      name: dsh-realvoice/native
+    - id: audio-workbench-services
+      name: cordis:group
+      group: true
+      isolate:
+        speechToText: true
+        textToSpeech: true
+      config:
+        - id: audio-workbench-speech
+          name: '@deepseek-ai/dsh-experimental-speech-to-text'
+          config:
+            defaultProvider: audio-workbench-sensevoice
+            language: auto
+        - id: audio-workbench-sensevoice
+          name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice'
+          config:
+            providerId: audio-workbench-sensevoice
+            dataRoot: !!js dshHomePath('audio-workbench', 'sensevoice')
+        - id: audio-workbench-deepseek-asr
+          name: '@deepseek-ai/dsh-speech-to-text-deepseek'
+        - id: audio-workbench-synthesis
+          name: '@deepseek-ai/dsh-text-to-speech'
+          config:
+            defaultProvider: deepseek-tts
+        - id: audio-workbench-deepseek-tts
+          name: '@deepseek-ai/dsh-text-to-speech-deepseek'
+        - id: audio-workbench
+          name: dsh-realvoice
+          config:
+            dataRoot: !!js dshHomePath('audio-workbench')

@@ -1,0 +1,76 @@
+// Trusted local configuration only. The caller cannot pick an executable,
+// a reference file, the weights or an environment via a tool or an RPC.
+import { mkdirSync, promises as fs } from 'node:fs'
+import { homedir } from 'node:os'
+import path from 'node:path'
+import { readJsonFile } from './storage.js'
+
+export async function localAsr(store, id) {
+  if (!store?.bootstrap || !['paraformer', 'nano'].includes(id)) return null
+  const runtime = await runtimeFor(store)
+  const config = runtime?.config.asr?.[id]
+  if (config == null) return null
+  const python = runtime.locate(config.python)
+  const root = runtime.locate(config.directory)
+  const { device } = config
+  const parts = id === 'paraformer' ? ['vad', 'punc', id] : ['vad', id]
+  if (!python || !root || !['cpu', 'cuda', 'auto'].includes(device)
+    || !(await Promise.all([python, ...parts.map(part => path.join(root, 'models', part, 'model.pt'))].map(isFile))).every(Boolean)) {
+    return { id, broken: true }
+  }
+  return { id, python, root, device, cudaReserveMiB: runtime.config.cudaReserveMiB }
+}
+
+export async function runtimeFor(store) {
+  const override = path.join(store.bootstrap, 'realvoice.json')
+  const file = await fs.stat(override).then(() => override, () => path.join(homedir(), '.realvoice', 'runtime.json'))
+  return loadRuntime(file)
+}
+
+// An explicit section (even null) wins. Independent analysis models can
+// live next to an existing ASR/TTS installation without rewriting its root.
+export async function analysisRuntime(store, section) {
+  const runtime = await runtimeFor(store)
+  if (runtime && Object.hasOwn(runtime.config, section)) return runtime
+  if (!runtime && await fs.stat(path.join(store.bootstrap, 'realvoice.json')).catch(() => null)) return null
+  return loadRuntime(path.join(homedir(), '.realvoice', 'analysis-v1', 'runtime.json'))
+}
+
+async function loadRuntime(file) {
+  const config = await readJsonFile(file)
+  if (!config || config.version !== 1 || !path.isAbsolute(config.root || '')) return null
+  const root = path.normalize(config.root)
+  return {
+    config, root,
+    locate(relative) {
+      if (typeof relative !== 'string' || !relative || path.isAbsolute(relative) || relative.includes('\0')) return null
+      const absolute = path.resolve(root, relative)
+      const delta = path.relative(root, absolute)
+      return delta && !delta.startsWith('..') && !path.isAbsolute(delta) ? absolute : null
+    },
+  }
+}
+
+export async function isFile(file) {
+  return Boolean(file && await fs.stat(file).then(s => s.isFile() && s.size > 0, () => false))
+}
+
+// Python's isolated mode also skips site packages installed by the user.
+// Keep the parent Harness process's credentials out of child environments.
+export function localEnv(root, cudaReserveMiB) {
+  const cache = path.join(root, 'cache')
+  const temp = path.join(cache, 'tmp')
+  mkdirSync(temp, { recursive: true })
+  const allow = /^(path|systemroot|windir|lang|localappdata|appdata|userprofile|home|ld_library_path|cuda_path|cuda_visible_devices|comspec|pathext|systemdrive|programfiles|programdata)$/i
+  return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => allow.test(name))),
+    TMPDIR: temp, TEMP: temp, TMP: temp,
+    ...(cudaReserveMiB == null ? {} : { REALVOICE_CUDA_RESERVE_MIB: String(cudaReserveMiB) }),
+    NLTK_DATA: path.join(root, 'nltk_data'), HF_HOME: path.join(cache, 'huggingface'),
+    MODELSCOPE_CACHE: path.join(cache, 'modelscope'), TORCH_HOME: path.join(cache, 'torch'),
+    XDG_CACHE_HOME: cache, CUDA_CACHE_PATH: path.join(cache, 'cuda'),
+    TORCHINDUCTOR_CACHE_DIR: path.join(cache, 'torchinductor'), TRITON_CACHE_DIR: path.join(cache, 'triton'),
+    HF_HUB_OFFLINE: '1', HF_HUB_DISABLE_IMPLICIT_TOKEN: '1', HF_HUB_DISABLE_TELEMETRY: '1',
+    TRANSFORMERS_OFFLINE: '1', GRADIO_ANALYTICS_ENABLED: 'False',
+  }
+}
