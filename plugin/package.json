@@ -1,7 +1,7 @@
 {
   "name": "dsh-realvoice",
   "version": "0.26.0",
-  "description": "A voice workbench for DeepSeek Harness with voice chat, local transcription, timestamped playback, SRT export, multi-voice narration and video review.",
+  "description": "Help AI understand audio in DeepSeek Harness with timestamped transcripts, acoustic measurements, sound events and video frames. Replay the original to verify answers.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fourzkw/dsh-realvoice.git",

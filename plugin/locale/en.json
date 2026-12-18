@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "RealVoice",
-    "description": "Dictate messages, talk to the assistant and hear replies. Review recordings by timestamp, export subtitles, voice a script with multiple speakers and compare sounds with video frames.",
+    "description": "Help AI understand audio in DeepSeek Harness. Ask what was said, what happened during a pause and how it lined up with video. Check the answer by playing the original clip.",
     "detail": "docs/DETAIL.md"
   }
 }

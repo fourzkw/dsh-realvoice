@@ -1,6 +1,8 @@
 # RealVoice for DeepSeek Harness
 
-Dictate a draft, talk to the assistant or listen to its replies. Open the workbench to turn a recorded interview into subtitles or a script into a multi-voice WAV. With a video attached to a chat, you can compare speech, sound events and frame timestamps. The controls use Chinese labels.
+**RealVoice helps AI understand audio in DeepSeek Harness.** Attach a recording to a chat and ask, “What can you hear in the pause between those two sentences?” RealVoice lines up the transcript, changes in volume, short sounds and steady tones. The assistant can use their timing to explain what happened. Click a timestamp to check the recording yourself.
+
+For video, the assistant can compare sounds with sampled frames. You can also review subtitles, narrate a script or talk to the assistant by voice. The controls use Chinese labels.
 
 ## First use
 
@@ -10,12 +12,13 @@ Choose the **RealVoice · 真声** waveform icon in the right sidebar to open th
 
 | Goal | How to use it |
 | --- | --- |
+| Find sounds during a pause | Attach the recording and ask, “How many tones occur between the two sentences? Give the start and end time of each one.” Or open **回听与校对 → 原声分析与检索**, select **本机证据分析** and click a timeline entry to listen. |
+| Compare sound with video | Attach a video and ask, “In the first ten seconds, did the beep start before the button changed color?” Check the sound and frame timestamps. |
 | Subtitle an interview | Import a recording under **录音与分析** and select **开始转写**. Review the segments, then select SRT, TXT or Markdown at the bottom of the list. |
 | Read a reply | Under **朗读**, set **朗读引擎** to **GPT-SoVITS V5 Turbo**. Choose the voice and speed directly below it and preview the result. Use the existing read and stop actions on the reply. |
 | Dictate into a draft | Choose local SenseVoice or a configured local FunASR engine under **听写 → 听写引擎**. Use the original microphone. Review the inserted text before sending. |
 | Start a voice conversation | Click the waveform beside the dictation microphone in the message box. A pause sends the recognized text to this chat and keeps your draft intact. Click the button again or press Esc to end the conversation. |
 | Create a file | Paste the exact script in **语音合成** and select **合成语音**. Or ask the assistant to turn the supplied text into a single downloadable WAV. |
-| Check a recording or video | Attach a file and ask which came first, a beep or a visible change. Specify a time range. Click the level graph, a transcript timestamp or a frame time to review the clip. |
 
 Choose **跟随 DSH** to restore either channel independently. Disabling RealVoice releases its runtime overrides. The host owns placement, permissions, playback and cancellation. File creation and media tools remain available when official speech controls are disabled.
 
@@ -58,7 +61,7 @@ In **语音交互**, turn on **启动时自动预热** under a supported engine.
 
 Under **原声理解**, select an installed Gemma 4 model (E2B, E2B QAT or E4B QAT). The default VRAM budget is 3072 MiB with 1024 MiB kept free. Choose **仅用 CPU** to disable GPU use for Gemma. The budget is a target and other applications can change available memory. Managed ASR and synthesis can also select a device at startup. **模型管理** shows the device after loading. Temporary media stays under the workbench bootstrap directory and model caches stay with their respective runtimes.
 
-Under **模型管理 → 原声理解**, choose local Gemma 4 E2B or a custom loopback audio service. Audio understanding is off by default. Open **回听与校对 → 原声分析与检索** to analyze 5–60 seconds from the playhead, compare measured events and anonymous turns on a timeline, or search edited transcripts and previously reviewed sounds. Choose **本机证据分析** to review evidence with the audio model off. When you run **本机原声分析**, missing event markers or a model request can trigger up to two shorter checks totaling at most 15 seconds. Turn off **自动复听核对** to skip them. Semantic search and speaker diarization use separate offline models. See [setup and data handling](./audio-understanding.md). Labels are local to one clip. Treat descriptions as estimates and check playback.
+Under **模型管理 → 原声理解**, choose local Gemma 4 E2B or a custom loopback audio service. The optional local audio model is off by default. Open **回听与校对 → 原声分析与检索** to analyze 5–60 seconds from the playhead, compare measured events and anonymous turns on a timeline, or search edited transcripts and previously reviewed sounds. Choose **本机证据分析** to review evidence with the audio model off. When you run **本机原声分析**, missing event markers or a model request can trigger up to two shorter checks totaling at most 15 seconds. Turn off **自动复听核对** to skip them. Semantic search and speaker diarization use separate offline models. See [setup and data handling](./audio-understanding.md). Labels are local to one clip. Treat descriptions as estimates and check playback.
 
 Choose **整段扫描与原声检索** to scan a track in overlapping windows. Resume from the last committed window after a pause or restart. The local index links anonymous turns across windows, supports sound examples and text prompts, and records tempo and music changes. Vocal masking estimates are optional. Preview or save separate vocal and backing tracks for up to 30 seconds. Clear the local index from the same panel. Video attachments can use sound-triggered frame sampling in chat. See [components and storage](./audio-understanding.md).
 
@@ -66,7 +69,7 @@ Optional live-call sound hints use local processing. The conversation receives s
 
 A single source can be up to 500 MiB and four hours. Select a recording from the current library or an audio, MP4 or WebM attachment from this chat. Long ranges are paginated. Follow-up questions can focus on a particular track, timestamp or frame rate.
 
-The tested DSH tool channel carries text and images. The model receives local transcripts, level and pitch estimates, low-level periods, stable tones, isolated level spikes, optional sound classification and actual frames when supported. A short peak cue starts playback up to 150 ms early so you can hear the onset. Audio playback is for user review only. Event labels are candidates over intervals. A pitch estimate on mixed audio cannot identify a speaker or establish their emotion.
+The tested DSH tool channel carries text and images. The chat model receives local transcripts, level and pitch estimates, low-level periods, stable tones, isolated level spikes, optional sound classification and actual frames when supported. A short peak cue starts playback up to 150 ms early so you can hear the onset. The tool sends no raw audio to the chat model. If you enable a local audio model and run an analysis, it receives the selected clip and returns its findings. Event labels are candidates over intervals. A pitch estimate on mixed audio cannot identify a speaker or establish their emotion.
 
 Recordings can be corrected and exported under **录音与分析** as TXT, Markdown or SRT.
 
