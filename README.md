@@ -4,6 +4,16 @@ RealVoice 是 DeepSeek Harness（DSH）的语音工作台插件。可以导入�
 
 [中文使用说明](./plugin/docs/DETAIL.zh.md) · [English guide](./plugin/docs/DETAIL.md) · [本机运行环境](./plugin/docs/realvoice-runtime.md)
 
+## 从 npm 安装
+
+在已安装 DSH 的终端运行以下命令，即可将 [dsh-realvoice](https://www.npmjs.com/package/dsh-realvoice) 安装到 `web` 配置。若使用其他配置，请将 `web` 换成对应的配置名。
+
+```sh
+dsh plugin --profile web add dsh-realvoice
+```
+
+重启该配置后，从左侧导航打开「语音工作台」。如果入口未固定，可以在「更多」里找到。会话右侧栏也提供「RealVoice · 真声」入口。
+
 ## 从源码打包
 
 在项目根目录执行以下命令。插件无需编译，安装包会生成在项目根目录。
@@ -13,7 +23,9 @@ cd plugin
 npm pack --pack-destination ..
 ```
 
-在 DSH 中安装生成的 `dsh-realvoice-<版本号>.tgz`，启用插件后从左侧导航打开「语音工作台」。如果入口未固定，可以在「更多」里找到。
+在 DSH 中安装生成的 `dsh-realvoice-<版本号>.tgz` 并启用插件。
+
+## 本机引擎
 
 模型权重和个人引擎配置需要在本机准备。按需查阅[转写引擎](./plugin/docs/asr-engine.md)、[合成引擎](./plugin/docs/tts-engine.md)和[原声理解](./plugin/docs/audio-understanding.md)。
 
