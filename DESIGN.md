@@ -1,6 +1,6 @@
 # RealVoice · 真声
 
-更新于 2026-12-18。`dsh-realvoice@0.26.0` 面向 Windows x64、DeepSeek Harness `0.3.0-rc.4`。详见[使用说明](./plugin/docs/DETAIL.zh.md)、[实施计划](./REALVOICE-PLAN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)。
+更新于 2026-12-20。`dsh-realvoice@0.27.0` 面向 Windows x64、DeepSeek Harness `0.3.0-rc.4`。详见[使用说明](./plugin/docs/DETAIL.zh.md)、[实施计划](./REALVOICE-PLAN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)。
 
 ## 0.26.0 页面架构
 
@@ -13,7 +13,7 @@
 
 ## 系统内存与任务优先级
 
-- Host 按 Windows 可用物理内存和系统提交余量的较小值检查本地模型任务。冷启动排队，实时听写、对话和流式朗读先于录音转写，后台分析最后。同级按到达顺序，已启动任务不因优先级被抢占。具体阈值见[本机运行环境](./plugin/docs/realvoice-runtime.md)。
+- Host 按可用内存检查本地模型任务：Windows 取可用物理内存和系统提交余量的较小值，Linux 使用 `/proc/meminfo` 的 `MemAvailable`（仅在确认严格超额提交时同时参考提交余量），macOS 使用可用物理内存。预算预留量 `memoryReserveMiB` 默认 4 GiB，可在 `realvoice.json` 或 `REALVOICE_MEMORY_RESERVE_MIB` 中调整，各档阈值随之平移。冷启动排队，实时听写、对话和流式朗读先于录音转写，后台分析最后。同级按到达顺序，已启动任务不因优先级被抢占。具体阈值见[本机运行环境](./plugin/docs/realvoice-runtime.md)。
 - 整段扫描在启动、窗口边界和运行期间检查余量。内存保护触发后暂停，保留已提交窗口，支持手动继续。禁止因空闲超时或内存压力自动卸载常驻模型。
 - 「模型管理 → 本机模型与内存」和 `audio_workbench_models` 工具共用状态和释放逻辑。只处理 RealVoice 托管的闲置模型，跳过正在加载或推理的模型。宿主 SenseVoice 和外部服务由各自的提供方管理。
 
@@ -56,6 +56,8 @@
 
 - 朗读、对话和语音合成按合成用途筛选。跟随 DSH、沿用朗读设置是选择方式。会话工具中的 `persona` 仍指向当前有效对话声音。
 - 听写、语音对话识别与录音转写按识别用途筛选。远程 FunASR 仅可用于录音转写。本机听写继续在 Host 校验本机限制。
+- 「模型管理 → 语音识别」可配置兼容 OpenAI 的「自定义本机转写服务」(`local-asr`)。用户级声音设置保存 `localAsrPort` 和 `localAsrModel`，模型名为空时停用。录音转写、会话工具与原生听写共用设置，默认引擎及语音对话保持原有选择。Host 只向 `127.0.0.1` 的 `/v1/audio/transcriptions` 提交 WAV、模型名和可选语言，拒绝重定向。配置变更或清除时取消正在发送的请求。服务自行管理模型，无需在真声预热。
+- Host 分块计算 WAV 波形和每 20 毫秒的能量值。SenseVoice、DeepSeek 和自定义本机服务按相同规则划分最长 28 秒的语音段，逐段读取 WAV 和识别文字。时间戳使用原始录音的分段边界，回听按需读取对应字节。FunASR 沿用桥接返回的句级时间戳。
 - 「模型管理」列出适用功能。可分别复制 Paraformer、Nano 与 V5 Turbo 的配置提示词，也可配置一个外部合成服务。未接入的合成服务不占用合成菜单。保留原有 `providerId` 与历史读取方式。
 - 音色按引擎 ID 和音色 ID 一起解析。参考音色是本机 V5 Turbo 的一种音色，使用 `kind=reference`，在音色库的参考音色区管理。只有 V5 Turbo 可以读取授权样本。
 
@@ -102,7 +104,7 @@ Host 从工具执行上下文确认调用会话，用工作台当前资料库读
 
 ## 大肥鱼的声音
 
-- 工作台的语音服务由 Cordis 隔离。`./native` 入口在官方服务作用域注册提供方，通过内部服务访问工作台。官方播放器接收单声道 48 kHz PCM16 数据，播放、停止及分段由 DSH 管理。官方麦克风将识别结果填回草稿，可选本机 SenseVoice 或已配置的本机 FunASR。临时文件随任务清理。
+- 工作台的语音服务由 Cordis 隔离。`./native` 入口在官方服务作用域注册提供方，通过内部服务访问工作台。官方播放器接收单声道 48 kHz PCM16 数据，播放、停止及分段由 DSH 管理。官方麦克风将识别结果填回草稿，可选本机 SenseVoice、本机 FunASR 或自定义本机转写服务。FunASR 的临时文件随任务清理，自定义本机服务直接接收内存中的 WAV。
 - 官方 TTS 的 `configure` 只能修改音色。接入模块检查服务 ID、包名和实例，用 Cordis `fiber.update(config, true)` 临时切换提供方，避免写回官方配置。切换偏好按 DSH profile 写入插件引导目录 `native/`。卸载时只还原自身仍控制的值。通过依赖注入跟随服务装卸，使用 `follow` 或 `subscribe` 跟踪选择与准备状态。没有官方插件时仍可使用侧栏和工具。
 - 语音对话按钮通过会话级插槽 `conversation.input.right` 注册，`conversation.input.dock` 显示对话状态、模型准备进度和错误。保留 DSH 的听写插槽 `conversation.input.activity`。对话和「语音交互」共用同一会话的播放器与回复订阅。离开「语音交互」可继续对话，切换会话、隐藏页面或启动听写时停止采集并取消待处理的识别。
 - 原生输入与输出分别设置。用户切回「跟随 DSH」时恢复此前模式，包括输入的自动选择。如果本机 V5 环境在重启后失效，保留已选本机提供方并提示修复，用户可自行切回。新选项先检查可用性。官方听写入口可查看本地模型准备状态、下载来源、进度及取消。

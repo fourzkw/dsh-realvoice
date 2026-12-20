@@ -20,18 +20,26 @@
 
 AI 可调用 `audio_workbench_models`，用 `{"action":"status"}` 查看状态，按需使用 `{"action":"release","model":"gemma"}`。可指定 `gemma`、`v5turbo`、`paraformer`、`nano`，或用 `idle` 释放全部闲置实例。模型可供不同会话复用。RealVoice 不因空闲时间或资源压力主动卸载这些模型。切换模型配置、停用插件和退出 DSH 会结束对应实例。短时分析进程随任务结束。此操作不管理宿主 SenseVoice、其他插件和外部 HTTP 服务。
 
-Windows 取可用物理内存和系统提交余量中较小的值。提交余量等于系统提交上限减去已提交量。下表为启动任务所需的最低余量，包含预留的 4 GiB。读数异常时暂缓启动。
+Linux 读取 `/proc/meminfo` 的 `MemAvailable` 作为可用物理内存。只有确认内核开启严格超额提交（`/proc/sys/vm/overcommit_memory` 为 `2`）且可读时，才同时取提交余量（`CommitLimit - Committed_AS`）；该文件不存在、不可读（例如 Android proot 返回 `EACCES`）或模式非严格时，只用 `MemAvailable`。Windows 取可用物理内存和系统提交余量中较小的值，提交余量等于系统提交上限减去已提交量；macOS 使用可用物理内存。`/proc/meminfo` 或其他主要读数仍无法读取时暂缓启动。
+
+下表为启动任务所需的最低余量，R 为预留内存 `memoryReserveMiB`，默认 4096（4 GiB）。
 
 | 本机操作 | 最低余量 |
 | --- | --- |
-| 已加载模型的新推理 | 4.25 GiB，整段读入转写音频前额外计入两倍文件大小 |
-| SenseVoice 启动、常规扫描、事件识别、声音检索和说话人分析 | 6 GiB |
-| Gemma E2B、V5 Turbo、托管 FunASR、本地命令引擎和分轨启动 | 8 GiB |
-| Gemma E4B QAT 启动 | 10 GiB |
+| 已加载模型的新推理 | R + 256 MiB |
+| SenseVoice 启动、常规扫描、事件识别、声音检索和说话人分析 | R + 2048 MiB |
+| Gemma E2B、V5 Turbo、托管 FunASR、本地命令引擎和分轨启动 | R + 4096 MiB |
+| Gemma E4B QAT 启动 | R + 6144 MiB |
 
-冷启动逐个放行。新排队的实时听写、语音对话和流式朗读优先，其次为转写，最后为后台分析。同级先到先运行。已开始的任务不会被新请求打断，命令行一次性引擎占用启动名额至返回。托管 Gemma、V5 Turbo 和 FunASR 选择 CPU 时再次检查系统余量。
+默认 R 为 4096 时，四档依次为 4.25 GiB、6 GiB、8 GiB 和 10 GiB。
 
-整段扫描开始前、每个窗口处理前以及运行期间每 3 秒检查一次。余量低于 6 GiB 或读数失败时，正在运行的扫描暂停。未提交的窗口会在继续时重算，已提交的进度保留。待余量恢复后点击「继续扫描」，或由 AI 请求 `resume`。检查使用估算值，其他进程和模型的峰值分配仍可能使系统内存耗尽。
+转写前按块扫描录音，每次读取一个语音段，内存预算无需再按整段 WAV 大小增加。[自定义本机转写服务](./asr-engine.md#自定义本机转写服务)由用户自行启动和管理内存，真声不会为它申请模型启动额度。
+
+冷启动逐个放行。新排队的实时听写、语音对话和流式朗读优先，其次为转写，最后为后台分析。同级先到先运行。已开始的任务不会被新请求打断，命令行一次性引擎占用启动名额至返回。托管 Gemma、V5 Turbo 和 FunASR 选择 CPU 时再次检查系统余量；Windows 上 V5 Turbo 和托管 FunASR 的 CPU 启动检查按 R + 4 GiB 校验。
+
+整段扫描开始前、每个窗口处理前以及运行期间每 3 秒检查一次。余量低于 R + 2 GiB（默认 6 GiB）或读数失败时，正在运行的扫描暂停。未提交的窗口会在继续时重算，已提交的进度保留。待余量恢复后点击「继续扫描」，或由 AI 请求 `resume`。检查使用估算值，其他进程和模型的峰值分配仍可能使系统内存耗尽。
+
+`memoryReserveMiB` 可在引导目录的 `realvoice.json` 顶层设置，范围 512 至 65536 MiB，默认 4096；当前进程的环境变量 `REALVOICE_MEMORY_RESERVE_MIB` 优先于配置文件。它只改变系统内存的准入和扫描暂停阈值，不改变各模型的内存估算值，也不影响 `cudaReserveMiB` 的显存预留。调整后新的冷启动立即按新值判断；Windows 上 V5 Turbo 和托管 FunASR 的 CPU 工作进程在下次启动或预热时也会按新阈值重新检查，并在阈值变化后重建。较低的值会让更多任务通过准入，同时减少留给系统和其他进程的余量，需要自行确认稳定性。例如可用内存 4.2 GiB 的设备设置 `memoryReserveMiB: 1024` 后，SenseVoice（需 3 GiB）可以启动，Gemma E2B（需 5 GiB）仍会等待余量恢复。
 
 ## 显存与缓存
 
@@ -49,13 +57,14 @@ Windows 取可用物理内存和系统提交余量中较小的值。提交余量
 
 ## 本机配置文件
 
-Host 先读工作台引导目录中的 `realvoice.json`。文件不存在时，读当前系统用户主目录的 `.realvoice/runtime.json`。引导目录通常为 DSH 数据目录下的 `audio-workbench`。它与随工作区切换的录音库不同。已有的引导目录配置优先，即使内容为空或不完整也不会与用户目录合并。
+Host 先读工作台引导目录中的 `realvoice.json`。文件不存在时，读当前系统用户主目录的 `.realvoice/runtime.json`。引导目录通常为 DSH 数据目录下的 `audio-workbench`。它与随工作区切换的录音库不同。已有的引导目录配置优先，即使内容为空或不完整也不会与用户目录合并。只调整内存预留时，`realvoice.json` 可以只写 `memoryReserveMiB`，即使没有 `version` 或可用的 `root` 也会生效。
 
 配置使用 UTF-8 JSON。`root` 填一个绝对目录，其他位置都相对于它，不能用绝对路径或越出该目录。下面是字段示意，尖括号要替换成自己的值。
 
 ```json
 {
   "version": 1,
+  "memoryReserveMiB": 4096,
   "root": "<本机运行环境根目录>",
   "tts": {
     "source": "src/GPT-SoVITS",
@@ -72,6 +81,7 @@ Host 先读工作台引导目录中的 `realvoice.json`。文件不存在时，�
 ```
 
 - 可以单独配置 `asr`、`tts` 或 `events`。仅配置一种不会启用另一种。语音引擎需要至少一种有效预置或在面板授权并启用的 V5 参考音色。空的 `voices` 数组允许先从面板添加候选。
+- `memoryReserveMiB` 为系统内存预留，可填 512 至 65536 的整数，默认 4096。它和 `cudaReserveMiB` 的显存预留互不影响。环境变量 `REALVOICE_MEMORY_RESERVE_MIB` 对当前进程优先于配置文件。详见上文「内存保护与手动释放」。
 - `device` 支持 `auto`、`cuda` 和 `cpu`。先检查所选设备能运行 PyTorch。测试环境为 Windows x64、Python 3.10.11、RTX 5070 Laptop、PyTorch 和 torchaudio 2.11.0+cu128、Transformers 4.57.6、NumPy 1.26.4、soundfile 0.13.1、librosa 0.10.2。其他组合需自行验证。
 - `playback` 为 `semantic` 时，朗读按语义令牌分块合成，使用 V5 声学模型和声码器连续生成 PCM。省略时为 `sentence`，按标点分段播放。两种模式都使用 V5 Turbo。文件合成始终返回完整 WAV。预热或合成后，V5 Turbo 在空闲时保持加载。旧配置中的 `idleSeconds` 已不生效。需要腾出内存或显存时，点击「释放模型」。
 - 若分类依赖装在单独的 Python 包目录，`events.packages` 可填这个目录的相对位置。它和 `events.directory` 一样只能来自本地配置。

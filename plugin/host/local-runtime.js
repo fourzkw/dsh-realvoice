@@ -5,6 +5,33 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { readJsonFile } from './storage.js'
 
+// The memory reserve is the headroom admission keeps free for everything
+// else on the machine. It is read even when realvoice.json holds no usable
+// model runtime yet, so a low-memory device can admit small models without
+// configuring a large one first.
+export const memoryReserve = { min: 512, max: 65536, default: 4096 }
+
+export function memoryReserveValue(value) {
+  const number = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : value
+  return Number.isSafeInteger(number) && number >= memoryReserve.min && number <= memoryReserve.max ? number : null
+}
+
+async function configFile(store) {
+  const home = path.join(homedir(), '.realvoice', 'runtime.json')
+  if (!store?.bootstrap) return home
+  const override = path.join(store.bootstrap, 'realvoice.json')
+  return fs.stat(override).then(() => override, () => home)
+}
+
+// The environment variable overrides the preferred config file for one
+// process, including when realvoice.json keeps a different model setup.
+export async function memoryReserveFor(store) {
+  const fromEnv = memoryReserveValue(process.env.REALVOICE_MEMORY_RESERVE_MIB)
+  if (fromEnv != null) return fromEnv
+  const config = await readJsonFile(await configFile(store))
+  return memoryReserveValue(config?.memoryReserveMiB) ?? memoryReserve.default
+}
+
 export async function localAsr(store, id) {
   if (!store?.bootstrap || !['paraformer', 'nano'].includes(id)) return null
   const runtime = await runtimeFor(store)
@@ -18,13 +45,12 @@ export async function localAsr(store, id) {
     || !(await Promise.all([python, ...parts.map(part => path.join(root, 'models', part, 'model.pt'))].map(isFile))).every(Boolean)) {
     return { id, broken: true }
   }
-  return { id, python, root, device, cudaReserveMiB: runtime.config.cudaReserveMiB }
+  return { id, python, root, device, cudaReserveMiB: runtime.config.cudaReserveMiB,
+    memoryReserveMiB: await memoryReserveFor(store) }
 }
 
 export async function runtimeFor(store) {
-  const override = path.join(store.bootstrap, 'realvoice.json')
-  const file = await fs.stat(override).then(() => override, () => path.join(homedir(), '.realvoice', 'runtime.json'))
-  return loadRuntime(file)
+  return loadRuntime(await configFile(store))
 }
 
 // An explicit section (even null) wins. Independent analysis models can

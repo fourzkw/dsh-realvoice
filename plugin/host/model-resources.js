@@ -4,14 +4,15 @@ import { freemem } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { isFile, localEnv, runtimeFor, analysisRuntime } from './local-runtime.js'
+import { isFile, localEnv, runtimeFor, analysisRuntime, memoryReserve, memoryReserveValue, memoryReserveFor } from './local-runtime.js'
 import { VoiceError } from './voice-profile.js'
 
 const run = promisify(execFile)
 const probeFile = fileURLToPath(new URL('../tools/media/memory.py', import.meta.url))
 const mib = 1024 * 1024
-export const largeStartMiB = 8192
-const message = '可用内存或系统提交余量不足。可按需释放闲置模型或稍后重试。'
+// Large models (>= 2 GiB estimate) keep the normal reserve plus 4 GiB free.
+export const largeStartMiB = reserveMiB => (memoryReserveValue(reserveMiB) ?? memoryReserve.default) + 4096
+const message = '可用内存或系统提交余量不足。可按需释放闲置模型或稍后重试；低内存设备可在 realvoice.json 中调低 memoryReserveMiB。'
 const deny = text => new VoiceError('system-memory', text || message, 503)
 
 // The values are admission estimates, not measurements of individual processes.
@@ -23,13 +24,14 @@ const estimates = {
 }
 const priorities = { realtime: 0, transcription: 1, background: 2 }
 
-export function memoryPolicy({ physicalMiB, commitMiB }, kind, extraMiB = 0) {
+export function memoryPolicy({ physicalMiB, commitMiB, reserveMiB }, kind, extraMiB = 0) {
+  const reserve = memoryReserveValue(reserveMiB) ?? memoryReserve.default
   const available = Math.min(physicalMiB, commitMiB ?? Infinity)
-  const level = available < 4096 ? 'critical' : available < 6144 ? 'low' : available < largeStartMiB ? 'caution' : 'normal'
+  const level = available < reserve ? 'critical' : available < reserve + 2048 ? 'low' : available < reserve + 4096 ? 'caution' : 'normal'
   const cost = estimates[kind]
   if (!cost || !Number.isFinite(available) || !Number.isFinite(extraMiB) || extraMiB < 0) throw deny()
-  const requiredMiB = Math.max(cost >= 2048 ? largeStartMiB : kind === 'inference' ? 4096 : 6144,
-    4096 + cost + Math.ceil(extraMiB))
+  const requiredMiB = Math.max(cost >= 2048 ? reserve + 4096 : kind === 'inference' ? reserve : reserve + 2048,
+    reserve + cost + Math.ceil(extraMiB))
   return { level, requiredMiB, allowed: available >= requiredMiB }
 }
 
@@ -49,23 +51,33 @@ async function windowsReader(store) {
     "$m=Get-CimInstance -ClassName Win32_PerfRawData_PerfOS_Memory -ErrorAction Stop; if($m.CommitLimit -gt 0){'{0} {1}' -f $m.AvailableBytes,([int64]$m.CommitLimit-[int64]$m.CommittedBytes)}"] }
 }
 
-export function systemProbe(store) {
+// Strict overcommit is rare, and sandboxes such as Android proot deny the
+// mode file while /proc/meminfo stays readable. Only a confirmed strict kernel
+// exposes a CommitLimit budget; otherwise MemAvailable is the single counter.
+export async function linuxReading(readFile = fs.readFile) {
+  const info = await readFile('/proc/meminfo', 'utf8')
+  const kb = name => Number(info.match(new RegExp('^' + name + ':\\s+(\\d+)', 'm'))?.[1])
+  let strict = false
+  try { strict = (await readFile('/proc/sys/vm/overcommit_memory', 'utf8')).trim() === '2' }
+  catch { /* EACCES/ENOENT: treat like a non-strict Linux host and use MemAvailable alone. */ }
+  return { physicalMiB: Math.floor(kb('MemAvailable') / 1024),
+    commitMiB: strict ? Math.max(0, Math.floor((kb('CommitLimit') - kb('Committed_AS')) / 1024)) : null }
+}
+
+export function systemProbe(store, io = {}) {
+  const platform = io.platform ?? process.platform
+  const readFile = io.readFile ?? fs.readFile
+  const free = io.freemem ?? freemem
   let reader
   return async () => {
-    const physicalMiB = Math.floor(freemem() / mib)
-    if (process.platform !== 'win32') {
-      // Linux only enforces CommitLimit when strict overcommit accounting is on.
-      if (process.platform === 'linux') {
-        const info = await fs.readFile('/proc/meminfo', 'utf8')
-        const kb = name => Number(info.match(new RegExp('^' + name + ':\\s+(\\d+)', 'm'))?.[1])
-        const strict = (await fs.readFile('/proc/sys/vm/overcommit_memory', 'utf8')).trim() === '2'
-        return { physicalMiB: Math.floor(kb('MemAvailable') / 1024),
-          commitMiB: strict ? Math.max(0, Math.floor((kb('CommitLimit') - kb('Committed_AS')) / 1024)) : null }
-      }
-      return { physicalMiB, commitMiB: null }
-    }
+    const reserveMiB = io.reserveMiB === undefined
+      ? await memoryReserveFor(store)
+      : memoryReserveValue(io.reserveMiB) ?? memoryReserve.default
+    if (platform === 'linux') return { ...await linuxReading(readFile), reserveMiB }
+    const physicalMiB = Math.floor(free() / mib)
+    if (platform !== 'win32') return { physicalMiB, commitMiB: null, reserveMiB }
     // Avoid starting any helper if the machine is already critically low.
-    if (physicalMiB < 4096) return { physicalMiB, commitMiB: null }
+    if (physicalMiB < reserveMiB) return { physicalMiB, commitMiB: null, reserveMiB }
     reader ||= await windowsReader(store)
     try {
       const { stdout } = await run(reader.command, reader.args, {
@@ -74,7 +86,7 @@ export function systemProbe(store) {
       const match = /^(\d+)\s+(\d+)$/.exec(stdout.trim())
       if (!match) throw deny()
       return { physicalMiB: Math.min(physicalMiB, Math.floor(Number(match[1]) / mib)),
-        commitMiB: Math.floor(Number(match[2]) / mib) }
+        commitMiB: Math.floor(Number(match[2]) / mib), reserveMiB }
     } catch (error) {
       reader = undefined
       throw error
@@ -172,7 +184,8 @@ export function createModelResources(store, probe = systemProbe(store)) {
     const running = { starting: owner?.kind || null, waiting: queue.length }
     try {
       const reading = await snapshot(fresh)
-      return { ...running, ...reading, level: memoryPolicy(reading, 'inference').level }
+      const reserveMiB = memoryReserveValue(reading.reserveMiB) ?? memoryReserve.default
+      return { ...running, ...reading, reserveMiB, level: memoryPolicy({ ...reading, reserveMiB }, 'inference').level }
     } catch { return { ...running, level: 'unknown' } }
   }
   return { status, check, enter, cold, dispose: () => lifetime.abort() }

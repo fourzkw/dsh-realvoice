@@ -145,6 +145,42 @@ test('memory restoration needs no release and an unreadable counter never recomm
   assert.equal(f.released.length, 0)
 })
 
+test('worker-memory recovery uses the configured reserve for its headroom threshold', async t => {
+  const f = await fixture(t)
+  const rec = createRecovery(f.ctx, f.store, f.models)
+  t.after(() => rec.dispose())
+  const call = { session: f.sessions.a, sessionId: 'a', dataRoot: await fs.realpath(f.root) }
+  let attempts = 0
+  const job = { kind: 'prepare', model: 'gemma', async perform() {
+    attempts++
+    if (attempts === 1) throw Object.assign(new Error('fixture'), { code: 'asr-memory' })
+    return { summary: 'ok', details: '{}' }
+  } }
+  f.memory.reserveMiB = 1024
+  f.memory.commitMiB = 3000
+  f.phases.v5turbo = 'ready'
+  let plan = decode(await rec.run(call, job)).recovery
+  assert.equal(plan.reason, 'worker-memory')
+  assert.equal(plan.next, 'release')
+  assert.deepEqual(plan.candidates, ['v5turbo'])
+  let released = decode(await rec.act(call, { action: 'release', model: 'v5turbo', recoveryId: plan.recoveryId }))
+  assert.equal(released.recovery.next, 'resume')
+  assert.equal(released.recovery.requiredMiB, undefined)
+  assert.equal(f.released.length, 1)
+  assert.equal((await rec.act(call, { action: 'resume', recoveryId: released.recovery.recoveryId })).summary, 'ok')
+  assert.equal(attempts, 2)
+
+  // The default 4 GiB reserve still needs 8 GiB for a large-model worker retry.
+  delete f.memory.reserveMiB
+  f.memory.commitMiB = 3000
+  f.phases.v5turbo = 'ready'
+  attempts = 0
+  plan = decode(await rec.run(call, job)).recovery
+  assert.equal(plan.next, 'release')
+  released = decode(await rec.act(call, { action: 'release', model: 'v5turbo', recoveryId: plan.recoveryId }))
+  assert.equal(released.recovery.next, 'stop')
+})
+
 async function scanFixture(t) {
   const f = await fixture(t)
   const id = randomUUID()

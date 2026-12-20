@@ -24,9 +24,12 @@ export const FUNASR_ENGINES = Object.freeze([
   },
 ])
 
+export const LOCAL_ASR = { id: 'local-asr', name: '自定义本机转写服务', uses: ['dictate', 'transcribe'] }
+
 const recognition = [
   { id: 'sensevoice', name: 'SenseVoice', uses: ['dictate', 'listen', 'transcribe'] },
   ...FUNASR_ENGINES.map(({ id, shortName }) => ({ id, name: shortName, uses: ['dictate', 'transcribe'], funasr: true })),
+  LOCAL_ASR,
   { id: 'deepseek', name: 'DeepSeek 云端', uses: ['listen', 'transcribe'], cloud: true },
 ]
 

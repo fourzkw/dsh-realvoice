@@ -172,7 +172,7 @@ async function waitForTranscript(routes, predicate, timeoutMs = 6000) {
   throw new Error('timed out waiting for transcript')
 }
 
-test('speech status lists the bundled provider plus the two configured FunASR engines', async () => {
+test('speech status lists the bundled provider, two configured FunASR engines and an unconfigured local service', async () => {
   const { routes } = await setup()
   const response = await call(routes, 'speech', { query: '?sessionId=session-test' })
   assert.equal(response.status, 200)
@@ -180,7 +180,8 @@ test('speech status lists the bundled provider plus the two configured FunASR en
   assert.equal(body.available, true)
   assert.equal(body.providerId, 'audio-workbench-sensevoice')
   const ids = body.engines.map((item) => item.id)
-  assert.deepEqual(ids, ['sensevoice', 'paraformer', 'nano'])
+  assert.deepEqual(ids, ['sensevoice', 'paraformer', 'nano', 'local-asr'])
+  assert.equal(body.engines[3].available, false)
   assert.equal(body.engines[0].builtin, true)
   assert.equal(body.engines[1].available, true)
   assert.equal(body.engines[1].loaded, true)

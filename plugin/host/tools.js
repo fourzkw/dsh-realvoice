@@ -260,7 +260,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
       + '已有转写时默认复用，除非用户要求重转写。', {
       recordingId,
       attachmentId: { type: 'string', description: '当前会话附件 ID，与 recordingId 二选一。' },
-      engine: { type: 'string', enum: [...ASR_IDS], description: '默认本地 SenseVoice。仅在用户明确要求且已确认发送音频时选择 deepseek 云端识别。' },
+      engine: { type: 'string', enum: [...ASR_IDS], description: '默认本地 SenseVoice。local-asr 使用用户已配置的本机转写服务。仅在用户明确要求且已确认发送音频时选择 deepseek 云端识别。' },
       language: { type: 'string', enum: ['auto', 'zh', 'en', 'ja', 'ko', 'yue'], description: '默认自动识别。' },
       force: { type: 'boolean', description: '用户要求时设 true，重新转写已有结果的录音。' },
       wait,
@@ -405,6 +405,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
       const cloud = await speech.recognitionStatus()
       const engines = [{ id: 'sensevoice', name: 'SenseVoiceSmall', available: builtin },
         ...(status.engines || []).map(({ id, name, available, languages }) => ({ id, name, available, languages })),
+        await asr.localStatus(),
         ...(cloud ? [cloud] : [])]
       return toolResult('已查询转写引擎。', { engines })
     }),
@@ -591,7 +592,9 @@ function transcriptionResult(call, id, { transcript, status, task }) {
     details.artifact = transcriptArtifact(call, id, 'txt', '转写')
     return toolResult('转写已完成。可分页读取转写或下载 TXT。', details)
   }
-  if (task?.error || status?.error) details.error = task?.error || status.error
+  if (['failed', 'cancelled', 'interrupted'].includes(state) && (task?.error || status?.error)) {
+    details.error = task?.error || status.error
+  }
   return toolResult(state === 'running' ? '正在转写，使用 audio_workbench_task 查询。' : `转写状态为 ${state}。`, details)
 }
 

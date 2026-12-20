@@ -50,6 +50,8 @@ export const defaultProfile = Object.freeze({
   gemmaReserveMiB: 1024,
   localAudioPort: 8080,
   localAudioModel: 'local-audio',
+  localAsrPort: 8129,
+  localAsrModel: '',
   liveSounds: false,
 })
 
@@ -60,6 +62,10 @@ function checkedProfile(value) {
     const field = Object.hasOwn(value, key) ? value[key] : fallback
     if (typeof field !== typeof fallback) invalid()
     out[key] = field
+  }
+  if (!Number.isInteger(out.localAsrPort) || out.localAsrPort < 1 || out.localAsrPort > 65535
+    || (out.localAsrModel && !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(out.localAsrModel))) {
+    throw new VoiceError('invalid-voice-profile', '请填写 1 至 65535 的本机转写端口和有效的模型名称。')
   }
   if (out.schemaVersion !== 1 || !Number.isSafeInteger(out.revision) || out.revision < 0
     || !['follow', ...conversationEngines].includes(out.conversationEngine)
@@ -97,6 +103,7 @@ function effectiveVoice(current, output) {
 export function createVoiceProfile(store, getOutput = () => undefined) {
   const file = path.join(store.bootstrap, 'voice-profile.json')
   const grants = { asr: new AbortController(), tts: new AbortController() }
+  let localAsr = new AbortController()
   let writes = Promise.resolve()
 
   async function read() {
@@ -119,6 +126,10 @@ export function createVoiceProfile(store, getOutput = () => undefined) {
       }
       const next = checkedProfile({ ...current, ...patch, revision: current.revision + 1 })
       await writeJsonAtomic(file, next, { mode: 0o600 })
+      if (current.localAsrPort !== next.localAsrPort || current.localAsrModel !== next.localAsrModel) {
+        localAsr.abort(new VoiceError('local-asr-changed', '本机转写服务配置已更改，请重新开始。', 409))
+        localAsr = new AbortController()
+      }
       for (const [type, flag] of [['asr', 'allowDeepSeekAsr'], ['tts', 'allowDeepSeekTts']]) {
         if (current[flag] && !next[flag]) {
           grants[type].abort(new VoiceError('cloud-disabled', '用户已撤回发送确认。', 409))
@@ -154,5 +165,5 @@ export function createVoiceProfile(store, getOutput = () => undefined) {
     return combined
   }
 
-  return { get, update, cloudSignal }
+  return { get, update, cloudSignal, localAsrSignal: () => localAsr.signal }
 }

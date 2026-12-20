@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { isFile, localEnv, runtimeFor } from './local-runtime.js'
+import { isFile, localEnv, runtimeFor, memoryReserveFor } from './local-runtime.js'
 import { inspectWav, pcmToWav } from './speech.js'
 import { largeStartMiB } from './model-resources.js'
 
@@ -59,7 +59,7 @@ async function settings(store) {
       reference, prompt: row.prompt, digest: row.sha256 })
   }
   return { root: runtime.root, source, python, device: tts.device, playback, voices, cudaReserveMiB: runtime.config.cudaReserveMiB,
-    warmupVoice: tts.warmupVoice, warmupEnglish: tts.warmupEnglish === true }
+    memoryReserveMiB: await memoryReserveFor(store), warmupVoice: tts.warmupVoice, warmupEnglish: tts.warmupEnglish === true }
 }
 
 function textLanguage(text, language) {
@@ -85,7 +85,7 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
 
   function modelKey(config) {
     return JSON.stringify([config.root, config.source, config.python, config.device, config.playback, config.cudaReserveMiB,
-      config.voices.map(v => v.digest)])
+      config.memoryReserveMiB, config.voices.map(v => v.digest)])
   }
 
   function acquire(config) {
@@ -93,7 +93,7 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
     if (active?.key === key && active.child.exitCode === null && !active.child.killed) return active
     close()
     const env = localEnv(config.root, config.cudaReserveMiB)
-    if (store?.resources && process.platform === 'win32') env.REALVOICE_CPU_START_MIB = String(largeStartMiB)
+    if (store?.resources && process.platform === 'win32') env.REALVOICE_CPU_START_MIB = String(largeStartMiB(config.memoryReserveMiB))
     const child = start(config.python, ['-I', '-B', '-X', 'utf8', '-u', bridge], {
       shell: false, windowsHide: true, cwd: config.source, env,
       stdio: ['pipe', 'pipe', 'ignore'],

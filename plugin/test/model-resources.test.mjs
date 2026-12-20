@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createModelResources, memoryPolicy, modelControls } from '../host/model-resources.js'
+import { createModelResources, largeStartMiB, linuxReading, memoryPolicy, modelControls, systemProbe } from '../host/model-resources.js'
+import { memoryReserve, memoryReserveFor, memoryReserveValue } from '../host/local-runtime.js'
 import { createLocalAudio } from '../host/local-audio.js'
 import { createAsrWorkers } from '../host/managed-asr.js'
 import { createMediaService } from '../host/media-view.js'
@@ -37,6 +38,146 @@ test('admission uses the lower system counter, startup estimates and input size'
     assert.equal(memoryPolicy(sample(8192), 'scan').level, 'normal')
     assert.equal(memoryPolicy(sample(4400), 'inference', 48.1).allowed, false)
   }
+})
+
+test('memory reserve shifts pressure levels and admission thresholds', () => {
+  assert.deepEqual(memoryReserve, { min: 512, max: 65536, default: 4096 })
+  assert.equal(memoryReserveValue('2048'), 2048)
+  for (const invalid of [null, undefined, '', '0x400', 511, 65537, 1.5, NaN, Infinity, '1024MiB']) {
+    assert.equal(memoryReserveValue(invalid), null, String(invalid))
+  }
+  assert.equal(largeStartMiB(1024), 5120)
+  assert.equal(largeStartMiB(undefined), 8192)
+  assert.equal(largeStartMiB(999999), 8192)
+  const reserve = 1024
+  const minimum = { inference: 1280, sensevoice: 3072, scan: 3072, gemma: 5120, 'e4b-qat': 7168,
+    nano: 5120, paraformer: 5120, stems: 5120, v5turbo: 5120, command: 5120, sound: 3072, clap: 3072,
+    events: 3072, speakers: 3072, semantic: 3072 }
+  for (const sample of [n => free(n), n => free(high, n)]) {
+    for (const [kind, min] of Object.entries(minimum)) {
+      assert.equal(memoryPolicy({ ...sample(min - 1), reserveMiB: reserve }, kind).allowed, false, kind)
+      assert.equal(memoryPolicy({ ...sample(min), reserveMiB: reserve }, kind).allowed, true, kind)
+    }
+  }
+  assert.equal(memoryPolicy({ ...free(1023), reserveMiB: reserve }, 'inference').level, 'critical')
+  assert.equal(memoryPolicy({ ...free(1024), reserveMiB: reserve }, 'scan').level, 'low')
+  assert.equal(memoryPolicy({ ...free(3071), reserveMiB: reserve }, 'scan').level, 'low')
+  assert.equal(memoryPolicy({ ...free(3072), reserveMiB: reserve }, 'scan').level, 'caution')
+  assert.equal(memoryPolicy({ ...free(5119), reserveMiB: reserve }, 'scan').level, 'caution')
+  assert.equal(memoryPolicy({ ...free(5120), reserveMiB: reserve }, 'scan').level, 'normal')
+  const sized = memoryPolicy({ ...free(3500), reserveMiB: reserve }, 'sensevoice', 1500)
+  assert.equal(sized.allowed, false)
+  assert.equal(sized.requiredMiB, 3548)
+  assert.equal(memoryPolicy({ ...free(3548), reserveMiB: reserve }, 'sensevoice', 1500).allowed, true)
+  // Invalid reserves fall back to the safe default rather than disabling protection.
+  for (const bad of [0, 511, 65537, 'x', NaN, null]) {
+    assert.equal(memoryPolicy({ ...free(6143), reserveMiB: bad }, 'scan').requiredMiB, 6144, String(bad))
+  }
+})
+
+test('memory reserve reads realvoice.json without a model runtime and env overrides it', async t => {
+  const root = await fixture(t)
+  const store = { bootstrap: root }
+  const previous = process.env.REALVOICE_MEMORY_RESERVE_MIB
+  t.after(() => {
+    if (previous === undefined) delete process.env.REALVOICE_MEMORY_RESERVE_MIB
+    else process.env.REALVOICE_MEMORY_RESERVE_MIB = previous
+  })
+  delete process.env.REALVOICE_MEMORY_RESERVE_MIB
+  assert.equal(await memoryReserveFor(store), 4096)
+  await fs.writeFile(join(root, 'realvoice.json'), JSON.stringify({ memoryReserveMiB: 1024 }))
+  assert.equal(await memoryReserveFor(store), 1024)
+  await fs.writeFile(join(root, 'realvoice.json'), JSON.stringify({ memoryReserveMiB: '2048' }))
+  assert.equal(await memoryReserveFor(store), 2048)
+  for (const bad of [511, 65537, 1.5, 'lots', null]) {
+    await fs.writeFile(join(root, 'realvoice.json'), JSON.stringify({ memoryReserveMiB: bad }))
+    assert.equal(await memoryReserveFor(store), 4096, String(bad))
+  }
+  await fs.writeFile(join(root, 'realvoice.json'), JSON.stringify({ memoryReserveMiB: 1024 }))
+  process.env.REALVOICE_MEMORY_RESERVE_MIB = '3072'
+  assert.equal(await memoryReserveFor(store), 3072)
+  assert.equal(await memoryReserveFor(undefined), 3072)
+  process.env.REALVOICE_MEMORY_RESERVE_MIB = '999999'
+  assert.equal(await memoryReserveFor(store), 1024)
+})
+
+test('Linux overcommit-mode denial falls back to MemAvailable while unreadable counters stay closed', async () => {
+  const eacces = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+  const meminfo = 'MemTotal: 8000000 kB\nMemFree: 200000 kB\nMemAvailable: 4300800 kB\n'
+    + 'CommitLimit: 5000000 kB\nCommitted_AS: 1000000 kB\n'
+  const reading = mode => linuxReading(async file => {
+    if (file === '/proc/meminfo') return meminfo
+    if (file === '/proc/sys/vm/overcommit_memory') {
+      if (mode === 'denied') throw eacces
+      return mode
+    }
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  })
+  assert.deepEqual(await reading('denied'), { physicalMiB: 4200, commitMiB: null })
+  assert.deepEqual(await reading('0\n'), { physicalMiB: 4200, commitMiB: null })
+  assert.deepEqual(await reading('2\n'), { physicalMiB: 4200, commitMiB: 3906 })
+  await assert.rejects(linuxReading(async file => {
+    if (file === '/proc/meminfo') throw eacces
+    return '0'
+  }), { code: 'EACCES' })
+  const missing = await linuxReading(async () => 'MemTotal: 8000000 kB\n')
+  assert.ok(Number.isNaN(missing.physicalMiB))
+})
+
+test('Linux sandbox without overcommit_memory admits small models under a lower reserve and fails closed without meminfo', async t => {
+  const root = await fixture(t)
+  const store = { bootstrap: root }
+  const eacces = Object.assign(new Error('EACCES'), { code: 'EACCES' })
+  let meminfo = 'MemAvailable: 4300800 kB\nCommitLimit: 5000000 kB\nCommitted_AS: 1000000 kB\n'
+  const io = { platform: 'linux', freemem: () => { throw eacces }, readFile: async file => {
+    if (file === '/proc/meminfo') return meminfo
+    if (file === '/proc/sys/vm/overcommit_memory') throw eacces
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  } }
+  const previous = process.env.REALVOICE_MEMORY_RESERVE_MIB
+  t.after(() => {
+    if (previous === undefined) delete process.env.REALVOICE_MEMORY_RESERVE_MIB
+    else process.env.REALVOICE_MEMORY_RESERVE_MIB = previous
+  })
+  delete process.env.REALVOICE_MEMORY_RESERVE_MIB
+  // Default reserve: 4.2 GiB is measurable, but a 1024 MiB model still needs reserve + 2 GiB.
+  const strict = createModelResources(store, systemProbe(store, io))
+  const deniedNote = await strict.check('sensevoice').catch(error => error)
+  assert.equal(deniedNote.code, 'system-memory')
+  assert.equal(deniedNote.probeFailed, undefined)
+  assert.equal(deniedNote.requiredMiB, 6144)
+  const before = await strict.status(true)
+  assert.deepEqual({ physicalMiB: before.physicalMiB, commitMiB: before.commitMiB, reserveMiB: before.reserveMiB, level: before.level },
+    { physicalMiB: 4200, commitMiB: null, reserveMiB: 4096, level: 'low' })
+  strict.dispose()
+
+  // Lowering the reserve to 1 GiB through realvoice.json admits SenseVoice, not Gemma.
+  await fs.writeFile(join(root, 'realvoice.json'), JSON.stringify({ memoryReserveMiB: 1024 }))
+  const relaxed = createModelResources(store, systemProbe(store, io))
+  t.after(() => relaxed.dispose())
+  const policy = await relaxed.check('sensevoice')
+  assert.equal(policy.requiredMiB, 3072)
+  assert.equal(policy.level, 'caution')
+  assert.equal(policy.allowed, true)
+  const gemma = await relaxed.check('gemma').catch(error => error)
+  assert.equal(gemma.code, 'system-memory')
+  assert.equal(gemma.requiredMiB, 5120)
+  assert.equal((await relaxed.status(true)).reserveMiB, 1024)
+
+  // The environment variable overrides the file for this process.
+  process.env.REALVOICE_MEMORY_RESERVE_MIB = '2048'
+  assert.equal((await relaxed.status(true)).reserveMiB, 2048)
+  const envDenied = await relaxed.check('sensevoice').catch(error => error)
+  assert.equal(envDenied.requiredMiB, 4096)
+  assert.equal(envDenied.probeFailed, undefined)
+  delete process.env.REALVOICE_MEMORY_RESERVE_MIB
+
+  // A truly unreadable counter is still a probe failure, never a fake reading.
+  meminfo = undefined
+  const unreadable = await relaxed.check('sensevoice', undefined, 0, true).catch(error => error)
+  assert.equal(unreadable.code, 'system-memory')
+  assert.equal(unreadable.probeFailed, true)
+  assert.equal((await relaxed.status(true)).level, 'unknown')
 })
 
 test('unreadable counters fail closed and never leak a queued start or a stale success', async () => {
@@ -183,6 +324,26 @@ test('managed ASR protects pending requests and keeps its warm model on low memo
   workers.release('nano')
   assert.equal(kills, 1)
   assert.equal(workers.phase('nano'), 'cold')
+})
+
+test('managed ASR keeps the configured CPU start budget and restarts when the reserve changes', async t => {
+  const resources = createModelResources({}, free)
+  const envs = []
+  const workers = createAsrWorkers((exe, args, options) => {
+    envs.push(options.env)
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill() {} })
+    child.stdin.on('data', () => child.stdout.write('{"ok":true,"device":"cpu"}\n'))
+    return child
+  }, resources)
+  t.after(() => workers.dispose())
+  const entry = { id: 'nano', root: tmpdir(), python: 'fixture', device: 'cpu', memoryReserveMiB: 1024 }
+  await workers.run(entry)
+  await workers.run(entry)
+  assert.equal(envs.length, 1)
+  if (process.platform === 'win32') assert.equal(envs[0].REALVOICE_CPU_START_MIB, '5120')
+  await workers.run({ ...entry, memoryReserveMiB: 2048 })
+  assert.equal(envs.length, 2)
+  if (process.platform === 'win32') assert.equal(envs[1].REALVOICE_CPU_START_MIB, '6144')
 })
 
 test('low commit pauses after the first window and manual resume merges a boundary event', async t => {

@@ -135,6 +135,7 @@ export async function patchTranscription(dataRoot, id, patch) {
   const meta = await readMeta(dataRoot, id)
   if (!meta) return
   meta.transcription = { ...(meta.transcription || {}), ...patch }
+  if (patch.status === 'running' || patch.status === 'done') delete meta.transcription.error
   await saveMeta(dataRoot, id, meta)
 }
 

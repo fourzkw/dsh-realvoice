@@ -103,7 +103,8 @@ export function createOfficialSpeech(ctx, profile, resources) {
         snapshot: () => service.snapshot(), prepare: id => prepare(service, id, signal, undefined, priority),
       } : service,
       providerId, signal, engine, name: remote ? 'DeepSeek ASR' : 'SenseVoiceSmall',
-      checkInput: bytes => resources?.check('inference', signal, 2 * bytes / 1048576),
+      // The bounded WAV scan and a single 28-second slice fit the inference budget.
+      checkInput: () => resources?.check('inference', signal),
       async transcribe(audio, language = 'auto') {
         signal?.throwIfAborted()
         try {

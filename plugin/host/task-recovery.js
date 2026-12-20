@@ -74,7 +74,8 @@ export function createRecovery(ctx, store, models) {
       phases[id] === 'ready' && id !== e.job.model && !e.released.includes(id))
     const retriesLeft = MAX_RETRIES - e.retries
     const releasesLeft = MAX_RELEASES - e.released.length
-    const enough = e.requiredMiB ? remaining >= e.requiredMiB : remaining >= largeStartMiB && e.released.length > e.before
+    const enough = e.requiredMiB ? remaining >= e.requiredMiB
+      : remaining >= largeStartMiB(memory.reserveMiB) && e.released.length > e.before
     const next = !retriesLeft || memory.level === 'unknown' || e.probeFailed ? 'stop' :
       enough ? 'resume' : candidates.length && releasesLeft ? 'release' : 'stop'
     return { recoveryId: e.id, task: e.job.kind, model: e.job.model, requiredMiB: e.requiredMiB,

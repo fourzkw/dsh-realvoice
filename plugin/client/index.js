@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
 
     const API = '/api/audio-workbench'
-    const VERSION = '0.26.0'
+    const VERSION = '0.27.0'
     const SAMPLE_RATE = 16000
     const MAX_IMPORT_BYTES = 500 * 1024 * 1024
     const MAX_RECORDING_MS = 4 * 60 * 60 * 1000
@@ -727,7 +727,7 @@ window.__ModuleLoader__.load({
       // explicitly keeps the first transcription from looking stuck, and the
       // same endpoint tells the user whether Python/FunASR are even installed.
       const loadAsrEngine = useCallback(async () => {
-        if (!engine || engine === 'sensevoice') return
+        if (!['paraformer', 'nano'].includes(engine)) return
         setError('')
         setEngineBusy(engine)
         try {
@@ -1218,6 +1218,7 @@ window.__ModuleLoader__.load({
           onSaveTts: saveTtsConfig,
           onCheckTts: () => void checkEngine(),
           asrStatus: asrEngine,
+          onAsrSaved: loadSpeech,
           onEnginesChanged: () => { refreshRegistry(); refreshCatalog(n => n + 1); void loadAsrStatus(true); void loadSpeech() },
         })
         if (page === 'voice') return h(VoicePage, { sessionId, registry, wide, onManage: openModels, onVoices: () => setPage('voices'),
@@ -2979,6 +2980,48 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function LocalAsrSettings({ onSaved }) {
+      const { voice, settings, error, setError } = useGlobalProfile()
+      const [busy, setBusy] = useState(false)
+      const [port, setPort] = useState('')
+      const [model, setModel] = useState('')
+      useEffect(() => {
+        setPort(String(settings?.localAsrPort || ''))
+        setModel(settings?.localAsrModel || '')
+      }, [settings?.localAsrPort, settings?.localAsrModel])
+      const configured = Boolean(settings?.localAsrModel)
+      const saved = configured && settings.localAsrPort === Number(port) && settings.localAsrModel === model.trim()
+      const validPort = /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535
+      async function save(clear) {
+        setBusy(true)
+        setError('')
+        try {
+          const patch = clear ? { localAsrModel: '' } : { localAsrPort: Number(port), localAsrModel: model.trim() }
+          await voice.profile({ revision: settings.revision, ...patch }, null)
+          await onSaved?.()
+        } catch (e) { setError(e.message); await voice.profile().catch(() => {}) }
+        finally { setBusy(false) }
+      }
+      const field = (label, value, change, props) => h('label', { style: { ...styles.field, minWidth: 0 } },
+        h('span', { style: styles.fieldLabel }, label),
+        h('input', { 'aria-label': label, value, disabled: busy || !settings, onChange: e => change(e.target.value), ...props,
+          style: { ...styles.input, width: '100%', minWidth: 0, boxSizing: 'border-box' } }))
+      return h('div', { style: { marginTop: 8 } },
+        h('div', { style: { ...styles.fieldHint, overflowWrap: 'anywhere' } },
+          '请先启动兼容 OpenAI 的转写服务。仅连接 127.0.0.1 的 /v1/audio/transcriptions。'),
+        h('div', { style: voiceGrid },
+          field('转写服务端口', port, setPort, { inputMode: 'numeric', maxLength: 5, placeholder: '8129' }),
+          field('转写模型名称', model, setModel, { maxLength: 120, placeholder: 'whisper-base' })),
+        port && !validPort ? h('div', { role: 'alert', style: styles.inlineError }, '端口应为 1 至 65535 的整数。') : null,
+        h('div', { style: { ...styles.buttonRow, flexWrap: 'wrap', marginTop: 6 } },
+          h('button', { type: 'button', style: styles.button, disabled: busy || !settings || !validPort || !model.trim() || saved,
+            onClick: () => save(false) }, '保存转写服务'),
+          configured ? h('button', { type: 'button', style: styles.linkButton, disabled: busy,
+            onClick: () => save(true) }, '清除配置') : null),
+        saved ? h('div', { role: 'status', style: styles.fieldHint }, '已保存。选择本机转写服务后，开始转写或听写时才会连接。') : null,
+        error ? h('div', { role: 'alert', style: styles.inlineError }, error) : null)
+    }
+
     function UnderstandingSettings({ version }) {
       const { voice, settings, error, setError } = useGlobalProfile()
       const [analysis, setAnalysis] = useState(null)
@@ -3063,7 +3106,7 @@ window.__ModuleLoader__.load({
     ]
 
     function EngineManagement({ registry, target = {}, wide, ttsStatus, ttsBusy, onLoadTts, onSaveTts, onCheckTts,
-      asrStatus, onEnginesChanged }) {
+      asrStatus, onEnginesChanged, onAsrSaved }) {
       const [tab, setTab] = useState(target.tab || 'all')
       const [editing, setEditing] = useState(Boolean(target.edit))
       const [state, setState] = useState(null)
@@ -3101,7 +3144,8 @@ window.__ModuleLoader__.load({
             skipped.length > 0 && '已跳过忙碌模型 ' + names(skipped),
             !release && (idle.length ? '闲置 ' + names(idle) : '没有闲置模型'),
             !release && working.length > 0 && '使用中 ' + names(working),
-            '可用内存 ' + size(memory.physicalMiB), '提交余量 ' + size(memory.commitMiB), pressure[memory.level],
+            '可用内存 ' + size(memory.physicalMiB), memory.commitMiB != null && '提交余量 ' + size(memory.commitMiB),
+            memory.reserveMiB != null && '系统预留 ' + memory.reserveMiB + ' MiB', pressure[memory.level],
             memory.waiting > 0 && '等待加载 ' + memory.waiting,
           ].filter(Boolean).join(' · '))
           recheck()
@@ -3200,6 +3244,7 @@ window.__ModuleLoader__.load({
                   onClick: () => void copyPrompt(row.id),
                 }, '复制配置提示词') : null,
               ),
+              row.id === 'local-asr' ? h(LocalAsrSettings, { onSaved: onAsrSaved }) : null,
               copied && !copy.text ? h('div', { role: 'status', style: { ...styles.fieldHint, marginTop: 6 } },
                 row.name + ' 提示词已复制，请粘贴给能操作本机的 AI。') : null,
               copied && copy.text ? h('div', { style: { marginTop: 6 } },
@@ -3651,7 +3696,8 @@ window.__ModuleLoader__.load({
       const matched = filteredSegments.length
       const cloud = Boolean(selectedEngine?.cloud)
       const engineMissing = external && !cloud && !engineReady
-      const engineCold = external && !cloud && engineReady && !selectedEngine.loaded
+      const localService = engine === 'local-asr'
+      const engineCold = selectedEngine?.funasr && engineReady && !selectedEngine.loaded
 
       return h('div', null,
         h('div', { style: styles.toolbar },
@@ -3695,9 +3741,9 @@ window.__ModuleLoader__.load({
                 }, '去配置'),
                 h('button', {
                   type: 'button', style: styles.button, disabled: engineBusy === 'check',
-                  onClick: () => void checkAsrEngine(),
+                  onClick: () => void (localService ? loadSpeech() : checkAsrEngine()),
                 }, engineBusy === 'check' ? '检测中…' : '重新检测'),
-                asrStatus?.configured === false && asrStatus?.hint
+                !localService && asrStatus?.configured === false && asrStatus?.hint
                   ? h('span', { style: styles.muted }, asrStatus.hint)
                   : null,
               ),
@@ -3724,7 +3770,8 @@ window.__ModuleLoader__.load({
               ),
             )
           : null,
-        external && !cloud && engineReady && asrStatus?.summary
+        localService && engineReady ? h('div', { style: styles.fieldHint }, selectedEngine.description) : null,
+        selectedEngine?.funasr && engineReady && asrStatus?.summary
           ? h('div', { style: { ...styles.muted, padding: '2px 2px 0' } }, asrStatus.summary)
           : null,
         !external && !provider
@@ -3741,9 +3788,10 @@ window.__ModuleLoader__.load({
         activeTask ? h('div', { style: styles.card },
           h('div', { style: styles.cardTitle }, `正在转写 · ${phaseLabel(transcribeTask.phase)}${transcribeTask.engine && transcribeTask.engine !== 'sensevoice' ? ` · ${engineLabelOf(engines, transcribeTask.engine)}` : ''}`),
           progressBar(progress),
-          h('div', { style: styles.muted }, external
-            ? '外部引擎在本机推理，31 分钟录音约需 0.5–5 分钟。'
-            : '首次使用会下载约 239 MB 的 SenseVoice INT8 模型；之后只在本机推理。'),
+          h('div', { style: styles.muted }, localService ? '正在逐段请求本机转写服务，耗时取决于服务响应速度。'
+            : cloud ? '正在分段发送给 DeepSeek 识别。'
+              : external ? '正在使用所选识别引擎转写。'
+                : '首次使用可能需要下载约 239 MB 的 SenseVoice INT8 模型。'),
         ) : null,
         transcript && transcript.error && status !== 'done'
           ? h('div', { style: styles.card }, h('div', { style: styles.inlineError }, transcript.error))

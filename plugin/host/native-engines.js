@@ -4,6 +4,7 @@ import path from 'node:path'
 import { parseCanonicalWav, SAMPLE_RATE } from './speech.js'
 import { VoiceError } from './voice-profile.js'
 import { pickProviderId } from './official-speech.js'
+import { LOCAL_ASR } from './engine-registry.js'
 import { createModelWarmups, localWarmups } from './model-warmup.js'
 
 export function createNativeEngines({ store, tts, asr, speech, profile, waitForProvider }) {
@@ -17,6 +18,8 @@ export function createNativeEngines({ store, tts, asr, speech, profile, waitForP
       }
     } else if (engine === 'sensevoice') {
       if (!pickProviderId(speech.snapshot())) throw new VoiceError('speech-unavailable', '未加载本地 SenseVoice。', 409)
+    } else if (engine === LOCAL_ASR.id) {
+      await asr.localRecognizer()
     } else {
       const status = await asr.status()
       if (!status.engines?.some(e => e.id === engine && e.available)) {
@@ -36,8 +39,13 @@ export function createNativeEngines({ store, tts, asr, speech, profile, waitForP
       await waitForProvider(reader.service, reader.providerId, signal, {})
       return reader.transcribe(audio, language)
     }
-    await check(engine)
     const start = performance.now()
+    if (engine === LOCAL_ASR.id) {
+      const reader = await asr.localRecognizer(signal)
+      const { text } = await reader.transcribe(audio, language)
+      return { text, audioSeconds: samples.length / SAMPLE_RATE, inferenceSeconds: (performance.now() - start) / 1000 }
+    }
+    await check(engine)
     const dir = await fs.mkdtemp(path.join(await temporaryRoot(store), 'realvoice-'))
     try {
       const audioPath = path.join(dir, 'input.wav')

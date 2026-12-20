@@ -40,7 +40,7 @@ dsh plugin --profile web add dsh-realvoice
 
 重启该配置后，在左侧导航或「更多」中打开 **语音工作台**。在会话里，也可以从右侧栏打开 **RealVoice · 真声**。
 
-工作台无需先开会话。两个入口共用资料库，聊天附件要在来源会话里导入。已在 Windows x64、DSH `0.3.0-rc.4` 的独立 Web 配置验证 [npm 安装包](https://www.npmjs.com/package/dsh-realvoice)。
+工作台无需先开会话。两个入口共用资料库，聊天附件要在来源会话里导入。已在 Windows x64、DSH `0.3.0-rc.4` 的独立 Web 配置验证 [npm 安装包](https://www.npmjs.com/package/dsh-realvoice)。Linux（含 Android proot）按 `/proc/meminfo` 的 `MemAvailable` 估算内存余量；低内存设备可在 `realvoice.json` 中调低 `memoryReserveMiB`（默认 4096 MiB），详见[内存保护与手动释放](./plugin/docs/realvoice-runtime.md#内存保护与手动释放)。
 
 ## 按时间核对声音和画面
 
@@ -132,7 +132,7 @@ Mia：We have time. Did you bring the recorder?
 | 任务 | 从哪里开始 | 按需扩展 |
 | --- | --- | --- |
 | [原声分析](./plugin/docs/audio-understanding.md) | 先用已有转写和声学测量核对时间。 | 在「原声理解」启用本机 Gemma 4 或自定义本机音频服务，针对片段提问。 |
-| [录音转写](./plugin/docs/asr-engine.md) | 默认使用本机 SenseVoice，首次使用可能需要下载模型。 | 本机 Paraformer、Fun-ASR-Nano，或选择 DeepSeek 云端识别。 |
+| [录音转写](./plugin/docs/asr-engine.md) | 默认使用本机 SenseVoice，首次使用可能需要下载模型。 | 本机 Paraformer、Fun-ASR-Nano、兼容 OpenAI 的本机转写服务，或 DeepSeek 云端识别。 |
 | [语音合成](./plugin/docs/tts-engine.md) | Windows 上可以先试已安装的系统音色。 | GPT-SoVITS V5 Turbo、DeepSeek 云端或自定义合成服务。 |
 
 在 **模型管理** 中可以复制模型配置提示词、查看内存余量、预热模型或释放闲置模型。准备环境后点击「重新检测」。处理视频或压缩音频时，部分格式还需要本机 FFmpeg。[本机运行环境与配置步骤](./plugin/docs/realvoice-runtime.md)

@@ -85,8 +85,8 @@ test('the shared registry is session scoped, does not probe by itself and exclud
     mode: 'http', baseUrl: 'https://speech.invalid', token: 'fixture-token',
   }))
   const remote = await registry()
-  assert.deepEqual(remote.asr.filter(e => e.uses.includes('dictate')).map(e => e.id), ['sensevoice'])
-  assert.deepEqual(remote.asr.filter(e => e.uses.includes('transcribe')).map(e => e.id), ['sensevoice', 'paraformer', 'nano', 'deepseek'])
+  assert.deepEqual(remote.asr.filter(e => e.uses.includes('dictate')).map(e => e.id), ['sensevoice', 'local-asr'])
+  assert.deepEqual(remote.asr.filter(e => e.uses.includes('transcribe')).map(e => e.id), ['sensevoice', 'paraformer', 'nano', 'local-asr', 'deepseek'])
   assert.equal(remote.tts.find(e => e.id === 'configured').name, 'LocalExample')
   assert.doesNotMatch(JSON.stringify(remote), /unexpected-probe|fixture-token|speech\.invalid|baseUrl|configFile/)
   await assert.rejects(fs.stat(probe), { code: 'ENOENT' })

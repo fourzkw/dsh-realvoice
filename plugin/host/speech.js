@@ -10,7 +10,7 @@ export const SAMPLE_RATE = 16000
 export const BYTES_PER_SAMPLE = 2
 
 const FRAME_MS = 20
-const FRAME_SAMPLES = Math.round((SAMPLE_RATE * FRAME_MS) / 1000)
+export const FRAME_SAMPLES = Math.round((SAMPLE_RATE * FRAME_MS) / 1000)
 const PAD_MS = 200
 const MIN_SPEECH_MS = 220
 const MIN_SILENCE_MS = 320
@@ -93,10 +93,13 @@ export function pcmToWav(samples, sampleRate = SAMPLE_RATE) {
 }
 
 export function segmentPcm(samples, options = {}) {
-  const maxMs = Math.max(1000, Math.min(MAX_SEGMENT_MS, options.maxSegmentMs || MAX_SEGMENT_MS))
-  const frames = Math.floor(samples.length / FRAME_SAMPLES)
-  if (frames < 2) return []
+  return segmentLevels(frameLevels(samples), options).map(({ startMs, endMs }) => ({
+    startMs, endMs, samples: samples.subarray(startMs * SAMPLE_RATE / 1000, endMs * SAMPLE_RATE / 1000),
+  }))
+}
 
+export function frameLevels(samples) {
+  const frames = Math.floor(samples.length / FRAME_SAMPLES)
   const rms = new Float32Array(frames)
   for (let frame = 0; frame < frames; frame += 1) {
     let sum = 0
@@ -107,7 +110,13 @@ export function segmentPcm(samples, options = {}) {
     }
     rms[frame] = Math.sqrt(sum / FRAME_SAMPLES)
   }
+  return rms
+}
 
+export function segmentLevels(rms, options = {}) {
+  const maxMs = Math.max(1000, Math.min(MAX_SEGMENT_MS, options.maxSegmentMs || MAX_SEGMENT_MS))
+  const frames = rms.length
+  if (frames < 2) return []
   const noise = percentile(rms, 0.15)
   let peak = 0
   for (let i = 0; i < frames; i += 1) peak = Math.max(peak, rms[i])
@@ -173,14 +182,7 @@ export function segmentPcm(samples, options = {}) {
   const result = []
   for (const [from, to] of padded) {
     for (const [a, b] of splitLong(from, to, maxFrames, rms)) {
-      const startSample = a * FRAME_SAMPLES
-      const endSample = Math.min(samples.length, b * FRAME_SAMPLES)
-      if (endSample - startSample < FRAME_SAMPLES) continue
-      result.push({
-        startMs: Math.round((startSample / SAMPLE_RATE) * 1000),
-        endMs: Math.round((endSample / SAMPLE_RATE) * 1000),
-        samples: samples.subarray(startSample, endSample),
-      })
+      result.push({ startMs: a * FRAME_MS, endMs: b * FRAME_MS })
     }
   }
   return result
@@ -211,26 +213,34 @@ function splitLong(from, to, maxFrames, rms) {
 
 function percentile(values, ratio) {
   if (values.length === 0) return 0
-  const sorted = Array.from(values).sort((a, b) => a - b)
+  const sorted = values.slice().sort()
   const index = Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * ratio)))
   return sorted[index]
 }
 
-export function peaksFromSamples(samples, count = 360) {
-  if (!samples || samples.length === 0) return []
-  const buckets = Math.max(1, Math.floor(samples.length / count))
+export function peakMeter(length, count = 360) {
+  const width = Math.max(1, Math.floor(length / count))
   const peaks = new Array(count).fill(0)
-  for (let bucket = 0; bucket < count; bucket += 1) {
-    const start = bucket * buckets
-    const end = bucket === count - 1 ? samples.length : start + buckets
-    let peak = 0
-    for (let index = start; index < end; index += 1) {
+  let bucket = 0, position = 0
+  function push(samples) {
+    for (let index = 0; index < samples.length; index++) {
+      if (position === width && bucket < count - 1) {
+        bucket++
+        position = 0
+      }
       const value = Math.abs(samples[index])
-      if (value > peak) peak = value
+      if (value > peaks[bucket]) peaks[bucket] = value
+      position++
     }
-    peaks[bucket] = Math.min(1, Math.round((peak / 32768) * 1000) / 1000)
   }
-  return peaks
+  return { push, finish: () => peaks.map(peak => Math.round((peak / 32768) * 1000) / 1000) }
+}
+
+export function peaksFromSamples(samples, count = 360) {
+  if (!samples?.length || !count) return []
+  const meter = peakMeter(samples.length, count)
+  meter.push(samples)
+  return meter.finish()
 }
 
 export function formatTime(ms, comma = false) {

@@ -423,7 +423,7 @@ test('native mic checks local processing and removes its temporary WAV even on c
 })
 
 function pipeEngine(t, root, references, flags = {}, resources) {
-  const starts = [], jobs = []
+  const starts = [], jobs = [], envs = []
   const turbo = createTurboEngine({
     store: { bootstrap: root, resources }, references,
     readSettings: async () => ({ root, source: root, python: 'test', device: 'cpu', ...flags,
@@ -432,6 +432,7 @@ function pipeEngine(t, root, references, flags = {}, resources) {
     start(exe, args, options) {
       assert.equal(options.shell, false)
       assert.ok(!Object.keys(options.env).some(key => /API_KEY|PASSWORD/.test(key)))
+      envs.push(options.env)
       const child = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(), stdout: new PassThrough(), killed: false, exitCode: null,
         kill() { this.killed = true; this.stdout.end(); return true },
@@ -457,7 +458,7 @@ function pipeEngine(t, root, references, flags = {}, resources) {
     },
   })
   t.after(() => turbo.dispose())
-  return { turbo, starts, jobs }
+  return { turbo, starts, jobs, envs }
 }
 
 test('AI may independently warm V5 and waits for the actual handshake without synthesizing input', async t => {
@@ -491,6 +492,23 @@ test('V5 rejects unsafe cold starts and preserves an existing model on a refused
   await assert.rejects(engine.render(request), { code: 'system-memory' })
   assert.equal(turbo.state().phase, 'ready')
   assert.equal(starts.length, 1)
+  assert.equal(turbo.release().phase, 'cold')
+})
+
+test('V5 keeps the configured CPU start budget and reloads when the reserve changes', async t => {
+  const root = await temp(t)
+  const resources = createModelResources({}, () => ({ physicalMiB: 14000, commitMiB: 14000 }))
+  const flags = { memoryReserveMiB: 1024 }
+  const { turbo, starts, envs } = pipeEngine(t, root, undefined, flags, resources)
+  assert.equal((await turbo.prepare({ signal: new AbortController().signal, wait: true })).phase, 'ready')
+  assert.equal(starts.length, 1)
+  if (process.platform === 'win32') assert.equal(envs[0].REALVOICE_CPU_START_MIB, '5120')
+  await turbo.prepare({ signal: new AbortController().signal, wait: true })
+  assert.equal(starts.length, 1)
+  flags.memoryReserveMiB = 2048
+  assert.equal((await turbo.prepare({ signal: new AbortController().signal, wait: true })).phase, 'ready')
+  assert.equal(starts.length, 2)
+  if (process.platform === 'win32') assert.equal(envs[1].REALVOICE_CPU_START_MIB, '6144')
   assert.equal(turbo.release().phase, 'cold')
 })
 

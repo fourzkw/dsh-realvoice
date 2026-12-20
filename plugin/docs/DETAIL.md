@@ -16,7 +16,7 @@ Choose the **RealVoice · 真声** waveform icon in the right sidebar to open th
 | Compare sound with video | Attach a video and ask, “In the first ten seconds, did the beep start before the button changed color?” Check the sound and frame timestamps. |
 | Subtitle an interview | Import a recording under **录音与分析** and select **开始转写**. Review the segments, then select SRT, TXT or Markdown at the bottom of the list. |
 | Read a reply | Under **朗读**, set **朗读引擎** to **GPT-SoVITS V5 Turbo**. Choose the voice and speed directly below it and preview the result. Use the existing read and stop actions on the reply. |
-| Dictate into a draft | Choose local SenseVoice or a configured local FunASR engine under **听写 → 听写引擎**. Use the original microphone. Review the inserted text before sending. |
+| Dictate into a draft | Choose SenseVoice, local FunASR or a custom local transcription service under **听写 → 听写引擎**. Use the original microphone. Review the inserted text before sending. |
 | Start a voice conversation | Click the waveform beside the dictation microphone in the message box. A pause sends the recognized text to this chat and keeps your draft intact. Click the button again or press Esc to end the conversation. |
 | Create a file | Paste the exact script in **语音合成** and select **合成语音**. Or ask the assistant to turn the supplied text into a single downloadable WAV. |
 
@@ -25,6 +25,8 @@ Choose **跟随 DSH** to restore either channel independently. Disabling RealVoi
 ## Review a recording and create a voiceover
 
 Select a recording under **录音与分析**. The default transcription engine is local SenseVoice. It may need to download a model on first use. You can import and play audio before installing models.
+
+If you already run an OpenAI-compatible transcription service such as a local Whisper server, enter its port and model name under **模型管理 → 语音识别 → 自定义本机转写服务**. Save and select it for transcription or dictation. RealVoice sends WAV audio only to `127.0.0.1` at `/v1/audio/transcriptions`. The service controls any onward processing. Use a service you trust.
 
 1. In **转写与校对**, search for a word and select the timestamp to replay the sentence. Select **校对** to edit it. After you save, the original text appears below the correction.
 2. To check a long pause, open **音量与停顿** and select a quiet interval. Playback starts a little earlier so you can hear the transition. Quiet intervals can include soft speech.
@@ -35,7 +37,7 @@ Select a recording under **录音与分析**. The default transcription engine i
 
 Ask the assistant to prewarm Gemma, V5 Turbo, Paraformer or Fun-ASR-Nano without submitting audio or text for processing. If memory runs low, the assistant can choose one idle model to release, check available memory again and retry. A blocked background task started by the assistant can wake its original chat and trigger a model call. Scans resume from the last saved window. Transcription and synthesis restart from the beginning. Recovery allows up to two releases and two retries per task.
 
-Open **模型管理 → 本机模型与内存** and choose **查看内存与模型** to see available memory and commit headroom. Select **释放闲置模型** or ask the assistant to release a specific idle model. Loading and busy models are skipped. RealVoice keeps resident models loaded through idle time and memory pressure. If a scan pauses, select **继续扫描** once memory is available to resume from the last saved window. See [local runtime settings](./realvoice-runtime.md).
+Open **模型管理 → 本机模型与内存** and choose **查看内存与模型** to see available memory and commit headroom. Select **释放闲置模型** or ask the assistant to release a specific idle model. Loading and busy models are skipped. RealVoice keeps resident models loaded through idle time and memory pressure. If a scan pauses, select **继续扫描** once memory is available to resume from the last saved window. On Linux and Android proot, RealVoice reads `MemAvailable` from `/proc/meminfo`; low-memory devices can lower `memoryReserveMiB` in `realvoice.json` (default 4096 MiB). See [local runtime settings](./realvoice-runtime.md).
 
 ## Automatic warm-up at startup
 

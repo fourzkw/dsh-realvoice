@@ -34,6 +34,7 @@ import {
 import { FUNASR_ENGINES as ASR_ENGINES, recognitionCatalog } from './engine-registry.js'
 import { localAsr } from './local-runtime.js'
 import { createAsrWorkers } from './managed-asr.js'
+import { localAsrStatus, localRecognizer } from './local-asr.js'
 export { ASR_ENGINES }
 
 const CONFIG_FILE = 'asr-engine.json'
@@ -64,7 +65,7 @@ export class AsrError extends Error {
   }
 }
 
-export function createAsrEngine({ store, config = {} } = {}) {
+export function createAsrEngine({ store, config = {}, profile } = {}) {
   const workers = createAsrWorkers(undefined, store?.resources)
   const configFile = path.join(store?.bootstrap || process.cwd(), CONFIG_FILE)
   const modelDirFile = path.join(store?.bootstrap || process.cwd(), MODEL_DIR_FILE)
@@ -138,6 +139,7 @@ export function createAsrEngine({ store, config = {} } = {}) {
   const localHttp = value => value?.mode === 'http'
     && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(value.baseUrl).hostname)
   const canWarmupLocally = async id => {
+    if (!ASR_ENGINES.some(row => row.id === id)) return false
     const record = await localAsr(store, id)
     return record ? !record.broken : localHttp((await loadConfig()).config)
   }
@@ -176,6 +178,7 @@ export function createAsrEngine({ store, config = {} } = {}) {
   }
 
   const warmup = async (engine, { localOnly = false, managedOnly = false, signal } = {}) => {
+    if (!ASR_ENGINES.some(row => row.id === engine)) throw new AsrError('bad-engine', '此引擎不支持预热。', 400)
     const entry = await managedEntry(engine)
     if (entry) return workers.run(entry, { signal })
     if (managedOnly) throw new AsrError('asr-unconfigured', '未配置指定的托管识别模型。', 409)
@@ -360,7 +363,9 @@ export function createAsrEngine({ store, config = {} } = {}) {
     return { ...storage, moved, from: source || null, to: target || null, complete: !incomplete }
   }
 
-  return { status, catalog, warmup, canWarmupLocally, release: workers.release, phase: workers.phase, loaded: workers.loaded, dispose: workers.dispose, transcribe, save, configFile, modelStorage, saveModelDir, migrateModels, modelDirFile }
+  return { status, catalog, warmup, canWarmupLocally, release: workers.release, phase: workers.phase, loaded: workers.loaded,
+    localStatus: () => localAsrStatus(profile), localRecognizer: signal => localRecognizer(profile, signal),
+    dispose: workers.dispose, transcribe, save, configFile, modelStorage, saveModelDir, migrateModels, modelDirFile }
 }
 
 // ---------------------------------------------------------------------------

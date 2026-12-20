@@ -15,7 +15,8 @@ import { Readable } from 'node:stream'
 import { createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { segmentPcm, parseCanonicalWav, pcmToWav, peaksFromSamples, SAMPLE_RATE, BYTES_PER_SAMPLE } from './speech.js'
+import { SAMPLE_RATE, BYTES_PER_SAMPLE } from './speech.js'
+import { recordingWav } from './recording-wav.js'
 import { renderMarkdown, renderSrt, renderTxt } from './export-formats.js'
 import { createTtsService, TtsError } from './tts.js'
 import { createNativeEngines } from './native-engines.js'
@@ -27,7 +28,7 @@ import { registerVoiceRoutes } from './voice-routes.js'
 import { createReferenceVoices } from './reference-voice.js'
 import { TtsConfigError } from './tts-engine.js'
 import { ASR_ENGINES, AsrError, createAsrEngine, describeAsrStatus } from './asr-engine.js'
-import { ASR_IDS } from './engine-registry.js'
+import { ASR_IDS, LOCAL_ASR } from './engine-registry.js'
 import { registerAudioWorkbenchTools } from './tools.js'
 import { AUDIO_ATTACHMENT_ID, attachmentError, audioAttachments, isCanonicalWav, withCanonicalAttachment } from './attachment-audio.js'
 import {
@@ -58,7 +59,7 @@ export function apply(ctx, config = {}) {
   const references = createReferenceVoices(store)
   const media = createMediaService(ctx, { store, speech, profile, waitForProvider, config, limits: IMPORT_LIMITS })
   const tts = createTtsService({ store, config, speech, profile, references })
-  const asr = createAsrEngine({ store, config })
+  const asr = createAsrEngine({ store, config, profile })
   const models = modelControls({ store, media, tts, asr, profile })
   const engines = createNativeEngines({ store, speech, tts, asr, profile, waitForProvider })
   ctx.provide?.('realVoiceEngines', engines)
@@ -306,18 +307,20 @@ async function handleAudio(ctx, dataRoot, request) {
     const fromMs = Number(url.searchParams.get('fromMs') || '0')
     const toMs = Number(url.searchParams.get('toMs') || '0')
     if (Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs > fromMs && fromMs >= 0) {
-      const buffer = await fs.readFile(file)
-      const samples = parseCanonicalWav(buffer)
-      const start = Math.max(0, Math.floor((fromMs / 1000) * SAMPLE_RATE))
-      const end = Math.min(samples.length, Math.ceil((toMs / 1000) * SAMPLE_RATE))
-      if (start >= end) return json({ error: 'bad-range' }, 400)
-      const body = request.method === 'HEAD' ? null : pcmToWav(samples.subarray(start, end))
-      return new Response(body, {
+      const handle = await fs.open(file, 'r')
+      const head = request.method === 'HEAD'
+      let clip
+      try {
+        const wav = await recordingWav(handle, MAX_CANONICAL_BYTES)
+        clip = await wav.slice(fromMs, toMs, head)
+      } finally { await handle.close() }
+      if (!clip) return json({ error: 'bad-range' }, 400)
+      return new Response(head ? null : clip, {
         status: 200,
         headers: {
           'content-type': 'audio/wav',
           'cache-control': 'private, max-age=0, must-revalidate',
-          'content-length': String(44 + (end - start) * BYTES_PER_SAMPLE),
+          'content-length': String(clip.length),
         },
       })
     }
@@ -349,9 +352,10 @@ async function requestTranscription(speech, dataRoot, tasks, asr, id, options, r
   const meta = await readMeta(dataRoot, id)
   if (!meta) throw new AsrError('not-found', '当前录音库中没有找到这条录音。', 404)
   options?.signal?.throwIfAborted()
-  if (engine === 'sensevoice' || engine === 'deepseek') {
+  if (engine === 'sensevoice' || engine === 'deepseek' || engine === LOCAL_ASR.id) {
     const controller = new AbortController()
-    const recognizer = await speech.recognition(engine, controller.signal)
+    const recognizer = engine === LOCAL_ASR.id ? await asr.localRecognizer(controller.signal)
+      : await speech.recognition(engine, controller.signal)
     options?.signal?.throwIfAborted()
     return startTranscription(dataRoot, tasks, meta, engine === 'deepseek' ? 'auto' : language, recognizer, controller, recovery)
   }
@@ -488,7 +492,7 @@ async function speechRoute(ctx, dataRoot, tasks, asr, speech, request) {
   try {
     const snapshot = speech.snapshot()
     const providerId = pickProviderId(snapshot)
-    const [external, cloud] = await Promise.all([asr.status(false), speech.recognitionStatus()])
+    const [external, local, cloud] = await Promise.all([asr.status(false), asr.localStatus(), speech.recognitionStatus()])
     const providers = snapshot
       ? snapshot.providers.map((provider) => ({
         id: provider.id,
@@ -512,6 +516,7 @@ async function speechRoute(ctx, dataRoot, tasks, asr, speech, request) {
         loaded: Boolean(providerId),
       },
       ...external.engines.map((engine) => ({ ...engine, builtin: false })),
+      local,
       ...(cloud ? [cloud] : []),
     ]
     return json({
@@ -763,21 +768,21 @@ function startTranscription(dataRoot, tasks, meta, language, recognizer, control
   const task = { key, requestId: randomUUID(), kind: 'transcribe', engine, dataRoot, recordingId: meta.id, controller, phase: 'preparing', progress: 0, startedAt: Date.now() }
   tasks.set(key, task)
   void withRecordingLock(dataRoot, meta.id, async () => {
-    let transcript
+    let transcript, file
     try {
       if (!(await readMeta(dataRoot, meta.id))) throw new Error('当前录音库中没有找到这条录音。')
       signal.throwIfAborted()
       const dir = recordingDir(dataRoot, meta.id)
-      await recognizer.checkInput((await fs.stat(path.join(dir, 'audio.wav'))).size)
-      const buffer = await fs.readFile(path.join(dir, 'audio.wav'))
-      const samples = parseCanonicalWav(buffer)
-      const pieces = segmentPcm(samples)
+      file = await fs.open(path.join(dir, 'audio.wav'), 'r')
+      const wav = await recordingWav(file, MAX_CANONICAL_BYTES)
+      await recognizer.checkInput?.()
+      const pieces = await wav.segments(signal)
       transcript = await beginTranscript(dataRoot, meta.id, {
         providerId, language, engine: name, engineId: engine,
       })
       await patchTranscription(dataRoot, meta.id, { status: 'running', providerId, engine: name, engineId: engine, language, startedAt: new Date().toISOString() })
 
-      await waitForProvider(service, providerId, signal, task)
+      if (service) await waitForProvider(service, providerId, signal, task)
       if (pieces.length === 0) {
         transcript.status = 'done'
         transcript.text = ''
@@ -794,7 +799,7 @@ function startTranscription(dataRoot, tasks, meta, language, recognizer, control
         const piece = pieces[index]
         task.phase = `transcribing ${index + 1}/${pieces.length}`
         task.progress = index / pieces.length
-        const result = await recognizer.transcribe(pcmToWav(piece.samples), language)
+        const result = await recognizer.transcribe(await wav.slice(piece.startMs, piece.endMs), language)
         transcript.segments.push({
           id: `seg-${index + 1}`,
           index,
@@ -808,7 +813,7 @@ function startTranscription(dataRoot, tasks, meta, language, recognizer, control
       signal.throwIfAborted()
       transcript.status = 'done'
       transcript.text = transcriptText(transcript)
-      transcript.audioSeconds = Number((samples.length / SAMPLE_RATE).toFixed(2))
+      transcript.audioSeconds = Number(wav.seconds.toFixed(2))
       transcript.inferenceSeconds = Number(((Date.now() - task.startedAt) / 1000).toFixed(2))
       transcript.updatedAt = new Date().toISOString()
       await saveTranscript(dataRoot, meta.id, transcript)
@@ -821,7 +826,8 @@ function startTranscription(dataRoot, tasks, meta, language, recognizer, control
     } catch (error) {
       const cancelled = signal.aborted
       const detail = cancelled
-        ? signal.reason?.code === 'cloud-disabled' ? '已撤销音频发送确认，转写已取消。' : '已取消'
+        ? signal.reason?.code === 'cloud-disabled' ? '已撤销音频发送确认，转写已取消。'
+          : signal.reason?.code === 'local-asr-changed' ? signal.reason.message : '已取消'
         : messageOf(error)
       try {
         await patchTranscription(dataRoot, meta.id, {
@@ -841,7 +847,7 @@ function startTranscription(dataRoot, tasks, meta, language, recognizer, control
       task.phase = cancelled ? 'cancelled' : 'failed'
       task.error = detail
       if (!cancelled && engine !== 'deepseek') recovery?.report(error, { requestId: task.requestId })
-    }
+    } finally { await file?.close() }
   })
   return { status: 'running', task: publicTask(task) }
 }
@@ -1099,8 +1105,11 @@ async function importRecording(dataRoot, sessionId, { body, signal, headers, tit
     await fs.rename(partial, path.join(dir, 'audio.wav'))
     let peaks = parsePeaks(headers.get('x-audio-peaks'))
     if (peaks.length === 0) {
-      const stored = await fs.readFile(path.join(dir, 'audio.wav'))
-      peaks = peaksFromSamples(parseCanonicalWav(stored), 360)
+      const file = await fs.open(path.join(dir, 'audio.wav'), 'r')
+      try {
+        const wav = await recordingWav(file, MAX_CANONICAL_BYTES)
+        peaks = await wav.peaks(signal)
+      } finally { await file.close() }
     }
     const meta = {
       schemaVersion: 3,

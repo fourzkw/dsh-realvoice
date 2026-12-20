@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { apply, IMPORT_LIMITS } from '../host/index.js'
+import { pcmToWav, segmentPcm } from '../host/speech.js'
 
 const FAKE_ENGINE = `
 import { promises as fs } from 'node:fs'
@@ -74,7 +75,9 @@ async function setup({ noSessions = false, inlineTts = true, output, textToSpeec
       }
     },
   }
+  let native
   const ctx = {
+    provide(name, value) { if (name === 'realVoiceEngines') native = value },
     effect(fn) {
       const dispose = fn()
       return () => { if (typeof dispose === 'function') dispose() }
@@ -121,7 +124,7 @@ async function setup({ noSessions = false, inlineTts = true, output, textToSpeec
       maxTextLength: 100,
     } : undefined,
   })
-  return { root, workspace, anotherWorkspace, routes, tools, enginePath, attachmentFiles, attachments }
+  return { root, workspace, anotherWorkspace, routes, tools, enginePath, attachmentFiles, attachments, native }
 }
 
 function canonicalWav(seconds = 0.2, sampleRate = 16000) {
@@ -713,6 +716,89 @@ test('chat tools page the selected range and enforce library and revision checks
   await assert.rejects(read.execute({
     action: 'transcript', recordingId: id, cursor: all.nextCursor, expectedTextRevision: all.textRevision,
   }, exec), { code: 'transcript-changed' })
+})
+
+test('local-asr shares a loopback multipart service between dictation, tools, timed review and export', async t => {
+  const { root, routes, tools, native } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const calls = []
+  const server = http.createServer(async (req, res) => {
+    const form = await new Response(req, { headers: req.headers }).formData()
+    const file = form.get('file')
+    if (form.get('language') === 'en') return res.writeHead(503).end('private-error-fixture')
+    calls.push({ path: req.url, method: req.method, fields: [...form.keys()].sort(), model: form.get('model'),
+      language: form.get('language'), name: file.name, type: file.type, audio: Buffer.from(await file.arrayBuffer()) })
+    res.end(JSON.stringify({ text: '  片段' + calls.length + '  ' }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const post = (name, body) => call(routes, name, { method: 'POST', body })
+  const engine = 'local-asr'
+  await assert.rejects(native.check(engine), { code: 'local-asr-unconfigured' })
+  const samples = new Int16Array(24 * 16000 + 127)
+  samples.fill(7200, 1600, 14400)
+  samples.fill(6500, 20 * 16000, 22 * 16000)
+  const audio = pcmToWav(samples)
+  const pieces = segmentPcm(samples)
+  assert.equal(pieces.length, 2)
+  const imported = await route(routes, 'recordings/import').fetch(new Request('http://local.test/recordings/import', {
+    method: 'POST', body: audio,
+  }))
+  const { id } = await imported.json()
+  assert.equal((await post('transcribe', { id, engine, port: server.address().port, model: 'other' })).status, 409)
+  assert.equal((await post('voice/profile', { revision: 0, localAsrPort: server.address().port, localAsrModel: 'whisper-base' })).status, 200)
+  assert.equal((await post('asr/warmup', { engine })).status, 400)
+  await native.check(engine)
+  await waitForTools(tools)
+  const invoke = async (tool, args) => JSON.parse((await tools.get('audio_workbench_' + tool).execute(args, toolExec())).details)
+  const available = (await invoke('engines', {})).engines.find(item => item.id === engine)
+  assert.equal(available.available, true)
+  assert.equal(available.remote, undefined)
+  assert.equal(calls.length, 0)
+
+  const phrase = pcmToWav(pieces[0].samples)
+  const result = await native.listen(engine, { audio: phrase, language: 'auto' }, new AbortController().signal)
+  assert.equal(result.text, '片段1')
+  assert.equal(result.audioSeconds, pieces[0].samples.length / 16000)
+  assert.deepEqual(calls[0], { path: '/v1/audio/transcriptions', method: 'POST', fields: ['file', 'model'],
+    model: 'whisper-base', language: null, name: 'audio.wav', type: 'audio/wav', audio: phrase })
+  const failed = await invoke('transcribe', { recordingId: id, engine, language: 'en', wait: true })
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error, /503/)
+  assert.doesNotMatch(failed.error, /private-error-fixture/)
+  const done = await invoke('transcribe', { recordingId: id, engine, language: 'zh', wait: true })
+  assert.equal(done.status, 'done')
+  assert.equal(done.error, undefined)
+  assert.equal(done.segmentCount, 2)
+  assert.equal(calls.length, 3)
+  const query = '?id=' + id
+  const { transcript, status } = await (await call(routes, 'transcript', { query })).json()
+  assert.equal(status.error, undefined)
+  assert.equal(transcript.engineId, engine)
+  assert.equal(transcript.providerId, 'asr:local-asr')
+  for (const [index, piece] of pieces.entries()) {
+    const { startMs, endMs } = piece
+    const segment = transcript.segments[index]
+    assert.deepEqual([segment.startMs, segment.endMs, segment.text], [startMs, endMs, '片段' + (index + 2)])
+    const upload = calls[index + 1]
+    assert.equal(upload.language, 'zh')
+    assert.equal(upload.model, 'whisper-base')
+    assert.deepEqual(upload.audio, pcmToWav(piece.samples))
+    const range = query + '&fromMs=' + startMs + '&toMs=' + endMs
+    const head = await call(routes, 'audio', { query: range, method: 'HEAD' })
+    assert.equal(Number(head.headers.get('content-length')), upload.audio.length)
+    const clip = await call(routes, 'audio', { query: range })
+    assert.deepEqual(Buffer.from(await clip.arrayBuffer()), upload.audio)
+  }
+  const corrected = await post('segment', { recordingId: id, segmentId: transcript.segments[0].id,
+    text: '修订片段', expectedRevision: transcript.revision })
+  assert.equal(corrected.status, 200)
+  const srt = await (await call(routes, 'export', { query: query + '&format=srt' })).text()
+  assert.match(srt, /修订片段/)
+  assert.match(srt, /00:00:19,800 --> 00:00:22,200/)
+  assert.equal((await post('voice/profile', { revision: 1, localAsrModel: '' })).status, 200)
+  await assert.rejects(native.listen(engine, { audio: phrase }, new AbortController().signal), { code: 'local-asr-unconfigured' })
+  assert.equal(calls.length, 3)
 })
 
 test('chat tools import and transcribe only attachments owned by the calling session', async (t) => {

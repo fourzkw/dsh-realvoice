@@ -20,15 +20,19 @@ export function createAsrWorkers(start = spawn, resources) {
     worker.child.kill()
     worker.pending?.finish(error)
   }
+  const same = (worker, entry) => Boolean(worker) && worker.root === entry.root && worker.python === entry.python
+    && worker.device === entry.device && worker.cudaReserveMiB === entry.cudaReserveMiB
+    && worker.cpuStartMiB === largeStartMiB(entry.memoryReserveMiB)
   function launch(entry) {
     const { id, python, device, root, cudaReserveMiB } = entry
     const env = localEnv(root, cudaReserveMiB)
-    if (resources && process.platform === 'win32') env.REALVOICE_CPU_START_MIB = String(largeStartMiB)
+    const cpuStartMiB = largeStartMiB(entry.memoryReserveMiB)
+    if (resources && process.platform === 'win32') env.REALVOICE_CPU_START_MIB = String(cpuStartMiB)
     const child = start(python, ['-I', '-B', '-X', 'utf8', '-u', script, id, device], {
       shell: false, cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env,
     })
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
-    const worker = { child, lines, id, root, python, device, cudaReserveMiB, loaded: false }
+    const worker = { child, lines, id, root, python, device, cudaReserveMiB, cpuStartMiB, loaded: false }
     workers.set(id, worker)
     for (const emitter of [child, child.stdin, child.stdout]) emitter.on('error', () => close(worker))
     child.on('exit', () => close(worker))
@@ -54,8 +58,7 @@ export function createAsrWorkers(start = spawn, resources) {
     signal?.throwIfAborted()
     let worker = workers.get(entry.id)
     if (worker?.pending) throw new VoiceError('asr-busy', '该模型正在加载或转写，请稍后重试。', 409)
-    if (worker && (worker.root !== entry.root || worker.python !== entry.python || worker.device !== entry.device
-      || worker.cudaReserveMiB !== entry.cudaReserveMiB)) { close(worker); worker = null }
+    if (worker && !same(worker, entry)) { close(worker); worker = null }
     if (!worker) worker = launch(entry)
     if (!audioPath && worker.loaded) return { ok: true }
     return new Promise((resolve, reject) => {
@@ -78,8 +81,7 @@ export function createAsrWorkers(start = spawn, resources) {
     claims.add(entry.id)
     try {
       const w = workers.get(entry.id)
-      if (!w?.loaded || w.root !== entry.root || w.python !== entry.python || w.device !== entry.device ||
-          w.cudaReserveMiB !== entry.cudaReserveMiB) {
+      if (!w?.loaded || !same(w, entry)) {
         // The prepare acknowledgement marks the end of initialization. Do not
         // keep the other models waiting for the whole recording to finish.
         await resources.cold(entry.id, options.signal, () => request(entry, { signal: options.signal }),

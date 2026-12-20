@@ -1,6 +1,6 @@
 {
   "name": "dsh-realvoice",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "license": "MIT",
   "description": "Help AI understand audio in DeepSeek Harness with timestamped transcripts, acoustic measurements, sound events and video frames. Replay the original to verify answers.",
   "repository": {
