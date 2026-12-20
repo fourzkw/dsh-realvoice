@@ -178,3 +178,7 @@ node --test --test-concurrency=1 test/*.test.mjs
 [项目设计](./DESIGN.md)和[验证记录](./REALVOICE-ACCEPTANCE.md)中提到的历史安装包、验收截图和带音频的交互原型仅保留在本机。
 
 </details>
+
+## 开源协议
+
+RealVoice 采用 [MIT 许可证](./LICENSE)。第三方依赖和模型遵循各自的许可条款。
