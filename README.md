@@ -165,6 +165,8 @@ Mia：We have time. Did you bring the recorder?
 <details>
 <summary>开发者指南 · 源码打包与测试</summary>
 
+日常改动从 `develop` 新建短期分支，提交 PR 时把目标分支选为 `develop`。`main` 保留稳定版本。分支命名、检查和发布步骤见[贡献指南](./CONTRIBUTING.md)。
+
 在项目根目录执行以下命令。插件无需编译，安装包 `dsh-realvoice-<版本号>.tgz` 会生成在项目根目录。
 
 ```sh
