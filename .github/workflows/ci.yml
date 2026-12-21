@@ -1,0 +1,64 @@
+name: RealVoice CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, reopened, synchronize, edited]
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check PR source and target
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        shell: bash
+        run: |
+          # Only this repository's long-lived branches can publish or sync.
+          if [[ "$HEAD_REPO" == "$GITHUB_REPOSITORY" ]]; then
+            case "$GITHUB_HEAD_REF:$GITHUB_BASE_REF" in
+              develop:main|main:develop) exit 0 ;;
+            esac
+          fi
+          if [[ "$GITHUB_BASE_REF" == main ]]; then
+            types=hotfix
+          else
+            types='(feature|fix|refactor|docs|test|ci|chore)'
+          fi
+          pattern="^($types/|codex/$types-)[a-z0-9]+(-[a-z0-9]+)*$"
+          if [[ ! "$GITHUB_HEAD_REF" =~ $pattern ]]; then
+            echo "::error::Check the PR base and branch name in CONTRIBUTING.md. Target develop for regular changes and main for releases or hotfixes."
+            exit 1
+          fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - name: Install media codecs
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+      - name: Test plugin
+        working-directory: plugin
+        env:
+          REALVOICE_MEMORY_RESERVE_MIB: '512'
+        run: node --test --test-concurrency=1 test/*.test.mjs
+      - name: Check npm package contents
+        working-directory: plugin
+        run: npm pack --dry-run
