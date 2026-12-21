@@ -41,6 +41,12 @@ plugin/
 
 从 `plugin/` 打包。`package.json` 的 `.`、`./client` 和 `./speech` 是包入口，移动实现文件时同步更新映射。浏览器入口通过 DSH 的 ModuleLoader 注册，当前可直接打包，无需编译。项目根目录的 `.audio-workbench/` 是运行数据目录。
 
+## Git 协作
+
+- 遵循[贡献指南](./CONTRIBUTING.md)。日常改动从最新 `develop` 新建短期分支，Codex 使用 `codex/<类型>-<主题>`，例如 `codex/fix-audio-seek`。PR 的目标选 `develop`。
+- 发布用 `develop → main`。线上紧急修复从 `main` 创建 `codex/hotfix-<主题>`，合入 `main` 后通过 `main → develop` 同步。长期分支之间保留合并提交。
+- 不直接向 `main` 或 `develop` 推送日常改动，不强推或删除长期分支。`gh-pages` 独立维护演示站。
+
 ## 开发路径
 
 1. 用 `dsh --version` 确认目标环境。首轮设计基线为 Windows x64、DSH Desktop `0.2.2-rc.5`。上游文档如与目标版本有差异，以实测版本提供的公开接口为准。
