@@ -62,9 +62,21 @@ export async function analysisRuntime(store, section) {
   return loadRuntime(path.join(homedir(), '.realvoice', 'analysis-v1', 'runtime.json'))
 }
 
+// Keep portable environments independent of existing ASR, voice and Gemma roots.
+export async function extensionRuntime(store) {
+  if (!store?.bootstrap) return null
+  const file = path.join(store.bootstrap, 'models-v1.json')
+  if (await fs.stat(file).catch(() => null)) return loadRuntime(file)
+  const runtime = await runtimeFor(store)
+  return runtime?.config.models ? runtime : null
+}
+
 async function loadRuntime(file) {
-  const config = await readJsonFile(file)
-  if (!config || config.version !== 1 || !path.isAbsolute(config.root || '')) return null
+  return runtimeFromConfig(await readJsonFile(file))
+}
+
+export function runtimeFromConfig(config) {
+  if (!config || config.version !== 1 || typeof config.root !== 'string' || !path.isAbsolute(config.root)) return null
   const root = path.normalize(config.root)
   return {
     config, root,

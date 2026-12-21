@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { apply } from '../host/index.js'
+import { registerTestWorkbench } from './host-fixture.mjs'
 import { createVoiceProfile } from '../host/voice-profile.js'
 import { createOfficialSpeech, pickProviderId } from '../host/official-speech.js'
 import { pcmToWav, inspectWav } from '../host/speech.js'
@@ -51,7 +51,7 @@ async function fixture(t, providers = [deep, local]) {
     connection: { fetch: { register({ path, fetch }) { routes.set(path, fetch); return () => routes.delete(path) } } },
   }
   const store = { bootstrap: path.join(root, 'prefs') }
-  apply(ctx, { dataRoot: store.bootstrap })
+  registerTestWorkbench(ctx, { dataRoot: store.bootstrap })
   t.after(async () => {
     for (const dispose of disposers.reverse()) await dispose()
     await fs.rm(root, { force: true, recursive: true })
@@ -75,7 +75,7 @@ test('the shared registry is session scoped, does not probe by itself and exclud
   assert.deepEqual(clean.tts.filter(e => e.uses.includes('read')).map(e => e.id), ['v5turbo'])
   assert.deepEqual(clean.tts.filter(e => e.uses.includes('conversation')).map(e => e.id), ['v5turbo'])
   assert.ok(!clean.tts.some(e => ['configured', 'reference'].includes(e.id)))
-  assert.deepEqual(clean.asr.filter(e => e.uses.includes('listen')).map(e => e.id), ['sensevoice', 'deepseek'])
+  assert.deepEqual(clean.asr.filter(e => e.uses.includes('listen')).map(e => e.id), ['sensevoice', 'zipformer', 'qwen3-asr', 'deepseek'])
   await fs.mkdir(store.bootstrap, { recursive: true })
   const probe = path.join(store.bootstrap, 'unexpected-probe')
   await fs.writeFile(path.join(store.bootstrap, 'tts-engine.json'), JSON.stringify({
@@ -85,8 +85,8 @@ test('the shared registry is session scoped, does not probe by itself and exclud
     mode: 'http', baseUrl: 'https://speech.invalid', token: 'fixture-token',
   }))
   const remote = await registry()
-  assert.deepEqual(remote.asr.filter(e => e.uses.includes('dictate')).map(e => e.id), ['sensevoice', 'local-asr'])
-  assert.deepEqual(remote.asr.filter(e => e.uses.includes('transcribe')).map(e => e.id), ['sensevoice', 'paraformer', 'nano', 'local-asr', 'deepseek'])
+  assert.deepEqual(remote.asr.filter(e => e.uses.includes('dictate')).map(e => e.id), ['sensevoice', 'zipformer', 'qwen3-asr', 'local-asr'])
+  assert.deepEqual(remote.asr.filter(e => e.uses.includes('transcribe')).map(e => e.id), ['sensevoice', 'paraformer', 'nano', 'zipformer', 'qwen3-asr', 'local-asr', 'deepseek'])
   assert.equal(remote.tts.find(e => e.id === 'configured').name, 'LocalExample')
   assert.doesNotMatch(JSON.stringify(remote), /unexpected-probe|fixture-token|speech\.invalid|baseUrl|configFile/)
   await assert.rejects(fs.stat(probe), { code: 'ENOENT' })

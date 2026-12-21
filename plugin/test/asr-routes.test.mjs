@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { apply } from '../host/index.js'
+import { registerTestWorkbench } from './host-fixture.mjs'
 
 // Fake FunASR CLI: same one-line JSON stdin / NDJSON stdout protocol as
 // tools/asr/funasr_cli.py, without Python or a GPU.
@@ -67,7 +67,7 @@ function canonicalWav(seconds = 0.4, sampleRate = 16000) {
   return buffer
 }
 
-async function setup({ configureAsr = true, withSpeech = true } = {}) {
+async function setup({ configureAsr = true, withSpeech = true, physicalMiB = 16384 } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-asr-routes-'))
   const workspace = path.join(root, 'workspace')
   const dataRoot = path.join(root, 'bootstrap')
@@ -139,7 +139,7 @@ async function setup({ configureAsr = true, withSpeech = true } = {}) {
       return undefined
     },
   }
-  apply(ctx, { dataRoot })
+  registerTestWorkbench(ctx, { dataRoot }, { physicalMiB, reserveMiB: 512 })
   return { root, workspace, dataRoot, routes }
 }
 
@@ -180,8 +180,8 @@ test('speech status lists the bundled provider, two configured FunASR engines an
   assert.equal(body.available, true)
   assert.equal(body.providerId, 'audio-workbench-sensevoice')
   const ids = body.engines.map((item) => item.id)
-  assert.deepEqual(ids, ['sensevoice', 'paraformer', 'nano', 'local-asr'])
-  assert.equal(body.engines[3].available, false)
+  assert.deepEqual(ids, ['sensevoice', 'paraformer', 'nano', 'zipformer', 'qwen3-asr', 'local-asr'])
+  assert.ok(body.engines.slice(3).every(engine => engine.available === false))
   assert.equal(body.engines[0].builtin, true)
   assert.equal(body.engines[1].available, true)
   assert.equal(body.engines[1].loaded, true)
@@ -302,6 +302,18 @@ test('transcribing with an external engine stores its segments and engine name',
   assert.equal(meta.transcription.engine, 'SeACo-Paraformer-large')
   assert.equal(meta.transcription.language, 'zh')
   assert.equal(meta.transcription.segmentCount, 2)
+})
+
+test('a command engine under memory pressure fails explicitly without changing engines', async () => {
+  const { routes } = await setup({ physicalMiB: 4520 })
+  const response = await call(routes, 'transcribe', {
+    method: 'POST', query: '?sessionId=session-test', body: { id: RECORDING_ID, engine: 'paraformer' },
+  })
+  assert.equal(response.status, 202)
+  const { transcript } = await waitForTranscript(routes, body => body.transcript?.status === 'failed')
+  assert.match(transcript.error, /可用内存/)
+  assert.equal(transcript.engineId, 'paraformer')
+  assert.equal(transcript.segments.length, 0)
 })
 
 test('an unknown engine id is rejected by the route before starting a task', async () => {

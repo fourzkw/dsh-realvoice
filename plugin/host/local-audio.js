@@ -5,9 +5,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { analysisRuntime, isFile, localEnv } from './local-runtime.js'
 import { defaultProfile, gemmaModels, VoiceError } from './voice-profile.js'
 import { freeVram, serverVram, memoryArgs, memoryPlan } from './gemma-memory.js'
+import { resolveModel } from './model-files.js'
+import { extensions } from './model-catalog.js'
 import { startModel } from './model-resources.js'
 
-const unavailable = () => new VoiceError('local-start', 'Gemma 4 未能启动，请检查本地模型、内存和运行环境。', 503)
+
 
 async function modelFiles(runtime, variant) {
   const config = runtime?.config.gemma
@@ -32,7 +34,10 @@ async function availablePort() {
 
 // Start only on explicit use. Keep the random credential out of argv, logs,
 // tool results and user settings. Verify our model alias before sending audio.
-export function createLocalAudio(store, probe = freeVram, device = serverVram, startServer) {
+export function createLocalAudio(store, probe = freeVram, device = serverVram, startServer, id = 'gemma') {
+  const name = extensions[id]?.name || 'Gemma 4'
+  const unavailable = () => new VoiceError('local-start', name + ' 未能启动，请检查本机服务器版本、模型、音频投影和可用内存。', 503)
+  const kindFor = settings => id === 'gemma' && settings.gemmaVariant === 'e4b-qat' ? 'e4b-qat' : id
   let worker, disposed = false
   function stop(current = worker) {
     if (!current || current !== worker) return
@@ -40,14 +45,15 @@ export function createLocalAudio(store, probe = freeVram, device = serverVram, s
     current.cancel.abort(unavailable())
     current.child?.kill()
   }
-  async function start(current, settings) {
+  async function start(current, settings, extension) {
     const { signal } = current.cancel
-    const files = await modelFiles(await analysisRuntime(store, 'gemma'), settings.gemmaVariant)
-    if (!files) throw unavailable()
+    const files = id === 'gemma' ? await modelFiles(await analysisRuntime(store, 'gemma'), settings.gemmaVariant)
+      : extension
+    if (!files || files.available === false) throw unavailable()
     const free = settings.gemmaVramMiB ? await probe(files.root, signal) : null
     const cudaFree = free >= settings.gemmaReserveMiB + 1024 ? await device(files, signal) : null
     current.plan = memoryPlan(settings, free, cudaFree)
-    const memoryKind = settings.gemmaVariant === 'e4b-qat' ? 'e4b-qat' : 'gemma'
+    const memoryKind = kindFor(settings)
     if (current.plan.mode === 'cpu') await store.resources?.check(memoryKind, signal, 0, true)
     const serve = startServer || launch
     const send = await serve(current, files)
@@ -77,9 +83,9 @@ export function createLocalAudio(store, probe = freeVram, device = serverVram, s
     const env = { ...localEnv(files.root), LLAMA_API_KEY: secret }
     if (current.plan.mode === 'cpu') env.CUDA_VISIBLE_DEVICES = '-1'
     const child = current.child = spawn(files.server, [
-      '-m', files.model, '--mmproj', files.projector, '--alias', alias, '--no-ui', '--offline',
+      '-m', files.model, '--mmproj', files.projector, '--alias', alias, id === 'midasheng' ? '--no-webui' : '--no-ui', '--offline',
       '--host', '127.0.0.1', '--port', String(port), '--log-disable',
-      '--reasoning', 'off', '-c', '4096', '-np', '1', '-t', '5',
+      '--reasoning', 'off', '-c', id === 'gemma' ? '4096' : '8192', '-np', '1', '-t', '5',
       ...memoryArgs(current.plan),
     ], { windowsHide: true, stdio: 'ignore', cwd: files.root, env })
     const exited = () => { if (current.child === child) stop(current) }
@@ -109,15 +115,18 @@ export function createLocalAudio(store, probe = freeVram, device = serverVram, s
   async function use(signal, action, settings = defaultProfile, priority) {
     signal.throwIfAborted()
     if (disposed) throw unavailable()
-    const key = [settings.gemmaVariant, settings.gemmaVramMiB, settings.gemmaReserveMiB].join('/')
+    const extension = id === 'gemma' ? null : await resolveModel(store, id)
+    signal.throwIfAborted()
+    if (disposed || extension?.available === false) throw unavailable()
+    const key = JSON.stringify([extension || settings.gemmaVariant, settings.gemmaVramMiB, settings.gemmaReserveMiB])
     if (worker && worker.key !== key) {
-      if (phase() !== 'ready') throw new VoiceError('gemma-busy', 'Gemma 正在加载或分析，请稍后再切换。', 409)
+      if (phase() !== 'ready') throw new VoiceError('gemma-busy', name + ' 正在加载或分析，请稍后再切换。', 409)
       stop()
     }
     if (!worker) {
       const current = worker = { key, cancel: new AbortController(), users: 0 }
-      const kind = settings.gemmaVariant === 'e4b-qat' ? 'e4b-qat' : 'gemma'
-      current.ready = startModel(store, kind, current.cancel.signal, () => start(current, settings), priority)
+      const kind = kindFor(settings)
+      current.ready = startModel(store, kind, current.cancel.signal, () => start(current, settings, extension), priority)
         .then(send => { current.loaded = true; return send })
         .catch(error => { stop(current); throw error instanceof VoiceError ? error : unavailable() })
     }
@@ -148,6 +157,10 @@ export function createLocalAudio(store, probe = freeVram, device = serverVram, s
     use, phase, release, dispose() { disposed = true; stop() },
     memory: () => worker?.plan,
     async status(settings = defaultProfile) {
+      if (id !== 'gemma') {
+        const { available, reason } = await resolveModel(store, id)
+        return { configured: available, reason, loaded: !!worker, phase: phase(), memory: worker?.plan }
+      }
       const runtime = await analysisRuntime(store, 'gemma')
       const models = await Promise.all(Object.entries(gemmaModels).map(async ([id, label]) =>
         await modelFiles(runtime, id) ? { id, label } : null))

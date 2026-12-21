@@ -13,6 +13,7 @@ import { createSystemVoice } from './system-voice.js'
 import { renderTemporary, renderDialogue, validateLines } from './dialogue.js'
 import { inspectWav } from './speech.js'
 import { readTtsHistory, saveTtsHistory, readVoiceLibrary, ttsDir, withHistoryLock } from './storage.js'
+import { localSynthesis } from './model-catalog.js'
 import { synthesisCatalog } from './engine-registry.js'
 
 const MAX_TITLE = 80
@@ -37,6 +38,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
 
   const adapters = new Map([
     ['v5turbo', () => turbo.status()],
+    ...localSynthesis.map(id => [id, store.managed && (() => store.managed.synthesis(id))]),
     ['system', refresh => system.status(refresh)],
     ['configured', refresh => engine.status(refresh)],
     ['deepseek', speech && (() => speech.synthesisStatus())],
@@ -134,7 +136,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     const text = lines ? lines.map(l => l.role + '：' + l.text).join('\n') : String(input?.text ?? '').trim()
     if (!text) throw new TtsError('tts-empty', '请输入要合成的文本。', 400)
     if (!lines && text.length > maxText) throw new TtsError('tts-too-long', `文本超过 ${maxText} 字，请缩短后再试。`, 413)
-    const useDefault = (live || provider === 'v5turbo') && !input.voiceId
+    const useDefault = (live || provider === 'v5turbo' || localSynthesis.includes(provider)) && !input.voiceId
     const voiceId = lines?.[0].voiceId ?? (useDefault ? voiceData.available[0]?.id : cleanId(input?.voiceId))
     const voice = voiceData.available.find((item) => item.id === voiceId)
     if (!voice || (voice.kind === 'custom' && !voice.versionId)) {
@@ -185,7 +187,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     }
     const { engineStatus, text, voice, modelId, speed, lines, provider } = await resolveVoice(input, persona)
     if (recovery?.previous && (provider !== recovery.previous.providerId ||
-      !['command', 'v5turbo'].includes(engineStatus.mode) || engineStatus.remote ||
+      !['command', 'v5turbo', ...localSynthesis].includes(engineStatus.mode) || engineStatus.remote ||
       (voice.versionId || '') !== recovery.previous.voiceVersionId ||
       JSON.stringify(lines) !== JSON.stringify(recovery.previous.lines))) {
       throw new TtsError('recovery-stale', '原合成引擎或音色已变化，已停止恢复。', 409)
@@ -204,7 +206,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       throw new TtsError('tts-busy', '已有一条语音任务在运行，请等它完成或先取消。', 409)
     }
 
-    const pinnedVersion = ['command', 'v5turbo'].includes(engineStatus.mode) ? (voice.versionId || '') : ''
+    const pinnedVersion = ['command', 'v5turbo', ...localSynthesis].includes(engineStatus.mode) ? (voice.versionId || '') : ''
     const id = randomUUID()
     const controller = new AbortController()
     const task = {
@@ -336,7 +338,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       record.status = cancelled ? 'cancelled' : 'failed'
       record.phase = record.status
       record.error = revoked ? '已撤销文字发送确认，合成已取消。' : cancelled ? '已取消' : messageOf(error)
-      if (!cancelled && ['command', 'v5turbo'].includes(engineStatus.mode) && !engineStatus.remote) failed = error
+      if (!cancelled && ['command', 'v5turbo', ...localSynthesis].includes(engineStatus.mode) && !engineStatus.remote) failed = error
       record.updatedAt = new Date().toISOString()
       await removeAudioFiles(dataRoot, record.id)
     } finally {
@@ -369,7 +371,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       status: 'ready',
       versions: [],
     }))
-    const library = ['system', 'deepseek', 'v5turbo'].includes(engineStatus.mode) ? { voices: [] } : await readVoiceLibrary(store)
+    const library = ['system', 'deepseek', 'v5turbo', ...localSynthesis].includes(engineStatus.mode) ? { voices: [] } : await readVoiceLibrary(store)
     const mine = library.voices.flatMap((voice) => {
       const versions = voice.versions.filter((item) => item.capabilities.includes('tts'))
       // Keep empty speech profiles, but do not list entries exclusive to other capabilities.

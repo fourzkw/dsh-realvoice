@@ -4,6 +4,10 @@
 
 For video, the assistant can compare sounds with sampled frames. You can also review subtitles, narrate a script or talk to the assistant by voice. The controls use Chinese labels.
 
+## Choose a model for your hardware
+
+Open **模型管理** to check memory, installation status and recommendations. Choose Zipformer for lightweight Mandarin recognition or Qwen3-ASR for multilingual recognition. Create WAV files with Piper or a separately authorized IndexTTS 2.5 voice. MiDashengLM and LFM3-Audio-2B can answer questions about audio clips. These models load on first use or explicit warm-up. See the [installation commands and model IDs](./model-runtimes.md).
+
 ## First use
 
 Open **语音工作台** in the left navigation. Look under **更多** if the entry is unpinned. You can use the workbench without opening a chat. Under **语音交互**, read-aloud and dictation initially follow DSH.
@@ -35,7 +39,7 @@ If you already run an OpenAI-compatible transcription service such as a local Wh
 
 ## Memory and local models
 
-Ask the assistant to prewarm Gemma, V5 Turbo, Paraformer or Fun-ASR-Nano without submitting audio or text for processing. If memory runs low, the assistant can choose one idle model to release, check available memory again and retry. A blocked background task started by the assistant can wake its original chat and trigger a model call. Scans resume from the last saved window. Transcription and synthesis restart from the beginning. Recovery allows up to two releases and two retries per task.
+Ask the assistant to prewarm an installed model such as Gemma, V5 Turbo, Paraformer or Fun-ASR-Nano without submitting audio or text for processing. If memory runs low, the assistant can choose one idle model to release, check available memory again and retry. A blocked background task started by the assistant can wake its original chat and trigger a model call. Scans resume from the last saved window. Transcription and synthesis restart from the beginning. Recovery allows up to two releases and two retries per task.
 
 Open **模型管理 → 本机模型与内存** and choose **查看内存与模型** to see available memory and commit headroom. Select **释放闲置模型** or ask the assistant to release a specific idle model. Loading and busy models are skipped. RealVoice keeps resident models loaded through idle time and memory pressure. If a scan pauses, select **继续扫描** once memory is available to resume from the last saved window. On Linux and Android proot, RealVoice reads `MemAvailable` from `/proc/meminfo`; low-memory devices can lower `memoryReserveMiB` in `realvoice.json` (default 4096 MiB). See [local runtime settings](./realvoice-runtime.md).
 

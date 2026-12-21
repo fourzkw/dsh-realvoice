@@ -1,10 +1,13 @@
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { freemem } from 'node:os'
+import { availableParallelism, freemem } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { isFile, localEnv, runtimeFor, analysisRuntime, memoryReserve, memoryReserveValue, memoryReserveFor } from './local-runtime.js'
+import { discoverModels } from './model-files.js'
+import { extensionIds, extensions, idsFor } from './model-catalog.js'
+import { freeVram } from './gemma-memory.js'
 import { VoiceError } from './voice-profile.js'
 
 const run = promisify(execFile)
@@ -18,6 +21,7 @@ const deny = text => new VoiceError('system-memory', text || message, 503)
 // The values are admission estimates, not measurements of individual processes.
 // Auto device selection can end up on CPU, so budget for that before starting it.
 const estimates = {
+  ...Object.fromEntries(extensionIds.map(id => [id, extensions[id].ram])), 'qwen3-large': 4608,
   gemma: 4096, 'e4b-qat': 6144, nano: 4096, paraformer: 3072, v5turbo: 4096,
   sensevoice: 1024, scan: 1536, stems: 3072, sound: 512, clap: 768, events: 512,
   speakers: 768, semantic: 768, command: 3072, inference: 256,
@@ -30,7 +34,10 @@ export function memoryPolicy({ physicalMiB, commitMiB, reserveMiB }, kind, extra
   const level = available < reserve ? 'critical' : available < reserve + 2048 ? 'low' : available < reserve + 4096 ? 'caution' : 'normal'
   const cost = estimates[kind]
   if (!cost || !Number.isFinite(available) || !Number.isFinite(extraMiB) || extraMiB < 0) throw deny()
-  const requiredMiB = Math.max(cost >= 2048 ? reserve + 4096 : kind === 'inference' ? reserve : reserve + 2048,
+  // Small ONNX and GGUF workers have individual estimates. The
+  // configured system reserve remains a hard floor, including on low RAM hosts.
+  const explicitBudget = extensionIds.includes(kind) || kind === 'qwen3-large'
+  const requiredMiB = Math.max(explicitBudget ? reserve : cost >= 2048 ? reserve + 4096 : kind === 'inference' ? reserve : reserve + 2048,
     reserve + cost + Math.ceil(extraMiB))
   return { level, requiredMiB, allowed: available >= requiredMiB }
 }
@@ -197,6 +204,29 @@ export function startModel(store, kind, signal, fn, priority) {
   return store?.resources ? store.resources.cold(kind, signal, fn, priority) : fn()
 }
 
+export function recommendModels(rows, memory, vramMiB, threads) {
+  const free = Math.min(memory.physicalMiB, memory.commitMiB ?? Infinity)
+  const known = Number.isFinite(free) && Number.isFinite(memory.reserveMiB)
+  const choices = rows.map(row => {
+    const cost = estimates[row.budget]
+    const requiredMiB = known ? memory.reserveMiB + (row.loaded ? estimates.inference : cost) : null
+    const gpu = row.cuda && row.device !== 'cpu' && !row.loaded ? row.cuda + (row.reserveGpu || 1024) : 0
+    const reason = !known ? '内存余量未知' : free < requiredMiB ? '内存余量不足'
+      : gpu && vramMiB == null ? '无法确认显存' : gpu > vramMiB ? '显存余量不足' : ''
+    return { ...row, requiredMiB, requiredVramMiB: gpu, fit: !reason, fitReason: reason, recommended: false }
+  })
+  for (const kind of ['asr', 'tts', 'understanding']) {
+    const viable = choices.filter(row => row.kind === kind && row.fit)
+    // Prefer already loaded and usable models. Never start one during discovery.
+    const rank = row => (row.loaded ? 16 : 0) + (row.available ? 8 : 0) +
+      (row.id === 'piper' ? 2 : ['lfm3', 'qwen3-asr'].includes(row.id) && threads >= 4 ? 2 : 0)
+    const best = viable.sort((a, b) => rank(b) - rank(a))[0]
+    if (best) best.recommended = true
+  }
+  return { hardware: { platform: process.platform, arch: process.arch, threads, vramMiB,
+    availableMiB: known ? free : null, reserveMiB: memory.reserveMiB }, choices }
+}
+
 export function modelControls({ store, media, tts, asr, profile }) {
   async function prepareGemma(signal) {
     const settings = await profile.get()
@@ -209,6 +239,16 @@ export function modelControls({ store, media, tts, asr, profile }) {
   }
   const handlers = {
     gemma: [media.localAudio.phase, media.localAudio.release, prepareGemma],
+    ...Object.fromEntries(idsFor('understanding').filter(id => media.audioModels?.[id]).map(id => {
+      const service = media.audioModels[id]
+      return [id, [service.phase, service.release, async signal => {
+        const settings = await profile.get()
+        if (settings.understanding !== id) throw new VoiceError('model-disabled', '请先在原声理解设置中选用此模型。', 409)
+        await service.use(signal, () => {}, settings)
+      }]]
+    })),
+    ...Object.fromEntries(extensionIds.filter(id => store.managed && extensions[id].kind !== 'understanding').map(id =>
+      [id, [() => store.managed.phase(id), () => store.managed.release(id), signal => store.managed.prepare(id, signal)]])),
     v5turbo: [() => tts.turboState().phase, tts.releaseTurbo, signal => tts.prepareTurbo({ signal, wait: true })],
     ...Object.fromEntries(['paraformer', 'nano'].map(id =>
       [id, [() => asr.phase(id), () => asr.release(id), signal => asr.warmup(id, { managedOnly: true, localOnly: true, signal })]])),
@@ -224,7 +264,7 @@ export function modelControls({ store, media, tts, asr, profile }) {
     if (action === 'prepare') {
       const [phase, , prepare] = handlers[target]
       const state = phase()
-      if (state === 'cold') {
+      if (state === 'cold' || (state === 'ready' && extensionIds.includes(target))) {
         await prepare(signal)
         signal.throwIfAborted()
         if (phase() !== 'ready') throw new VoiceError('model-not-ready', '预热未完成，请查询状态并检查模型配置。', 409)
@@ -242,6 +282,17 @@ export function modelControls({ store, media, tts, asr, profile }) {
     }
     const memory = await store.resources.status(true)
     const models = Object.fromEntries(Object.entries(handlers).map(([id, [phase]]) => [id, phase()]))
-    return { memory, models, released, skipped, ...(action === 'prepare' ? { prepared: models[target] === 'ready' && !skipped.length } : {}) }
+    let discovery
+    if (store.managed && action === 'status') {
+      const [rows, vram] = await Promise.all([discoverModels(store), freeVram(store.bootstrap, signal)])
+      for (const row of rows) {
+        row.phase = models[row.id]
+        row.loaded = row.phase === 'ready'
+        const plan = media.audioModels?.[row.id]?.memory()
+        if (plan) row.device = plan.mode === 'auto' ? 'cuda' : 'cpu'
+      }
+      discovery = recommendModels(rows, memory, vram, availableParallelism())
+    }
+    return { memory, models, ...discovery, released, skipped, ...(action === 'prepare' ? { prepared: models[target] === 'ready' && !skipped.length } : {}) }
   }
 }

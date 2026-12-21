@@ -5,6 +5,7 @@ import path from 'node:path'
 import { readJsonFile, writeJsonAtomic } from './storage.js'
 import { VoiceError } from './voice-profile.js'
 import { observeSpeech } from './speech-observer.js'
+import { extensions } from './model-catalog.js'
 import { nativeChoices } from './engine-registry.js'
 
 const channels = {
@@ -24,7 +25,7 @@ function createProvider(channel, engine, engines) {
     const local = engine === 'sensevoice' && engines.localPreparation?.()
     return {
       info: {
-        ...info, languages: local?.languages || (engine === 'sensevoice' ? ['auto', 'zh', 'en', 'yue', 'ja', 'ko'] : ['auto', 'zh', 'en']),
+        ...info, languages: local?.languages || extensions[engine]?.languages || (engine === 'sensevoice' ? ['auto', 'zh', 'en', 'yue', 'ja', 'ko'] : ['auto', 'zh', 'en']),
         ...(local?.setupEstimate ? { setupEstimate: local.setupEstimate } : {}),
         ...(local?.downloadSources ? { downloadSources: local.downloadSources } : {}),
       },

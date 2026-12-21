@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
 
     const API = '/api/audio-workbench'
-    const VERSION = '0.27.0'
+    const VERSION = '0.28.0'
     const SAMPLE_RATE = 16000
     const MAX_IMPORT_BYTES = 500 * 1024 * 1024
     const MAX_RECORDING_MS = 4 * 60 * 60 * 1000
@@ -727,7 +727,7 @@ window.__ModuleLoader__.load({
       // explicitly keeps the first transcription from looking stuck, and the
       // same endpoint tells the user whether Python/FunASR are even installed.
       const loadAsrEngine = useCallback(async () => {
-        if (!['paraformer', 'nano'].includes(engine)) return
+        if (!['paraformer', 'nano', 'zipformer', 'qwen3-asr'].includes(engine)) return
         setError('')
         setEngineBusy(engine)
         try {
@@ -2222,7 +2222,7 @@ window.__ModuleLoader__.load({
           h('span', { style: { ...styles.badge, ...ttsBadgeStyle(record.status) } }, ttsStatusLabel(record.status)),
         ),
         h('div', { style: styles.ttsRecordMeta },
-          [record.lines?.length ? record.lines.length + ' 行台词' : '', record.providerId === 'v5turbo' ? 'V5 Turbo' : record.modelId, record.voiceName, record.voiceVersionLabel, `${formatSpeed(record.params?.speed)}×`, formatDate(record.createdAt)].filter(Boolean).join(' · '),
+          [record.lines?.length ? record.lines.length + ' 行台词' : '', record.providerId === 'v5turbo' ? 'V5 Turbo' : record.modelId || record.provider, record.voiceName, record.voiceVersionLabel, `${formatSpeed(record.params?.speed)}×`, formatDate(record.createdAt)].filter(Boolean).join(' · '),
         ),
         running ? progressBar(record.progress || 0.05) : null,
         record.error ? h('div', { style: styles.inlineError }, record.error) : null,
@@ -2259,8 +2259,10 @@ window.__ModuleLoader__.load({
     }
 
     const referenceLanguages = LANGUAGES.filter(([code]) => code !== 'auto')
+    const indexLanguages = [['zh', '中文'], ['en', '英语'], ['ja', '日语'], ['es', '西班牙语'], ['ar', '阿拉伯语']]
     const clipSeconds = ms => Math.round(ms) / 1000
     function ReferenceForm({ recordings, selectedId, onCreate, onImport, busy }) {
+      const [engine, setEngine] = useState('v5turbo')
       const [name, setName] = useState('')
       const [language, setLanguage] = useState('zh')
       const [recording, setRecording] = useState(selectedId || '')
@@ -2317,6 +2319,9 @@ window.__ModuleLoader__.load({
         } catch { setIssue('播放失败，请重新选择录音。') }
       }
       return h('div', { style: { paddingBottom: 8 } },
+        h(VoiceSelect, { label: '参考音色引擎', value: engine, disabled: busy,
+          choices: [['v5turbo', 'GPT-SoVITS V5 Turbo'], ['indextts', 'IndexTTS 2.5']],
+          onChange: id => { setEngine(id); setLanguage('zh'); authorize(false) } }),
         h(VoiceSelect, {
           label: '样本来源', value: source.id,
           choices: recordings.map(r => [r.id, r.title + ' · ' + formatDuration(r.durationMs)]), onChange: setRecording,
@@ -2342,7 +2347,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: voiceGrid },
           field('参考音色名称', name, setName, { maxLength: 40, placeholder: '例如 我的旁白' }),
-          h(VoiceSelect, { label: '样本和合成语言', value: language, choices: referenceLanguages, onChange: setLanguage }),
+          h(VoiceSelect, { label: '样本和合成语言', value: language, choices: engine === 'indextts' ? indexLanguages : referenceLanguages, onChange: setLanguage }),
         ),
         h('label', { style: styles.field },
           h('span', { style: styles.fieldLabel }, '片段原话'),
@@ -2355,7 +2360,8 @@ window.__ModuleLoader__.load({
           type: 'button', style: styles.linkButton, onClick: () => setPrompt(suggestion.slice(0, 300)),
         }, '填入相交段落的转写，需核对首尾') : null,
         h('div', { style: { ...styles.fieldHint, marginTop: 6 } },
-          '使用本机 V5 Turbo 试听，启用后可用于朗读、对话和语音合成。'),
+          engine === 'indextts' ? '样本只交给本机 IndexTTS 2.5。试听并启用后，可在语音合成里制作旁白和多角色配音。'
+            : '使用本机 V5 Turbo 试听，启用后可用于朗读、对话和语音合成。'),
         h(VoiceToggle, {
           label: '我有权使用这段声音', hint: '将单独保存片段和原话，供全部会话使用。删除原录音不会移除样本。',
           value: authorized, onChange: authorize,
@@ -2364,7 +2370,7 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.buttonRow },
           h('button', {
             type: 'button', style: { ...styles.primaryButton, ...(!ready ? styles.disabled : {}) }, disabled: !ready,
-            onClick: () => onCreate({ action: 'create', recordingId: source.id, name, language, prompt, engine: 'v5turbo', authorized, startMs, endMs }),
+            onClick: () => onCreate({ action: 'create', recordingId: source.id, name, language, prompt, engine, authorized, startMs, endMs }),
           }, '保存候选音色'),
           !reviewed ? h('span', { style: styles.fieldHint }, '保存前请完整回听片段。') : null,
         ),
@@ -2465,8 +2471,8 @@ window.__ModuleLoader__.load({
               h(StatusBadge, { tone: item.enabled ? 'ok' : 'idle' }, item.enabled ? purpose || '已启用' : '候选'),
             ),
             h('div', { style: styles.settingsCardDesc }, [
-              'GPT-SoVITS V5 Turbo',
-              referenceLanguages.find(([code]) => code === item.language)?.[1], clipSeconds(item.endMs - item.startMs) + ' 秒',
+              item.engine === 'indextts' ? 'IndexTTS 2.5' : 'GPT-SoVITS V5 Turbo',
+              (item.engine === 'indextts' ? indexLanguages : referenceLanguages).find(([code]) => code === item.language)?.[1], clipSeconds(item.endMs - item.startMs) + ' 秒',
               item.quality?.rmsDb + ' dBFS', '低电平 ' + item.quality?.quietPercent + '%',
             ].join(' · ')),
             h('details', { style: { marginTop: 5, fontSize: 11, color: MUTED } },
@@ -2482,8 +2488,8 @@ window.__ModuleLoader__.load({
                 ? h('button', { type: 'button', style: styles.button, onClick: () => control.current?.cancel() }, '取消试听')
                 : action('试听合成', () => audition(item)),
               !item.enabled && trial?.id === item.id ? action('启用此音色', () => change({ id: item.id, action: 'enable', proof: trial.proof }), true, !heard) : null,
-              item.enabled ? action('用于合成', () => onUse('v5turbo', item.id)) : null,
-              item.enabled && !current ? action('设为朗读音色', () => choose(item), true, !settings) : null,
+              item.enabled ? action('用于合成', () => onUse(item.engine || 'v5turbo', item.id)) : null,
+              item.enabled && item.engine !== 'indextts' && !current ? action('设为朗读音色', () => choose(item), true, !settings) : null,
               item.enabled ? action('停用', () => change({ id: item.id, action: 'disable' })) : null,
               action('移除', () => setRemoveId(item.id)),
             ),
@@ -2828,7 +2834,7 @@ window.__ModuleLoader__.load({
       const pending = (Array.isArray(storage?.legacy) ? storage.legacy : [])
         .filter((item) => item.exists && item.entries > 0)
       const custom = Boolean(storage?.modelDir)
-      const bridgeLoaded = asrStatus?.mode === 'http' && (asrStatus?.engines || []).some((item) => item.loaded)
+      const bridgeLoaded = asrStatus?.mode === 'http' && (asrStatus?.engines || []).some((item) => !item.managed && item.loaded)
       const bridgeMismatch = Boolean(asrStatus?.mode === 'http' && asrStatus?.available && custom && (asrStatus?.bridgeModelDir || '') !== storage?.modelDir)
 
       if (storage?.unavailable) {
@@ -3022,7 +3028,7 @@ window.__ModuleLoader__.load({
         error ? h('div', { role: 'alert', style: styles.inlineError }, error) : null)
     }
 
-    function UnderstandingSettings({ version }) {
+    function UnderstandingSettings({ version, models = [] }) {
       const { voice, settings, error, setError } = useGlobalProfile()
       const [analysis, setAnalysis] = useState(null)
       const [busy, setBusy] = useState(false)
@@ -3062,24 +3068,25 @@ window.__ModuleLoader__.load({
       return h(SettingsCard, { title: '原声理解' },
         h(VoiceSelect, { label: '原声理解', caption: '分析引擎', value: provider, disabled: busy || !settings,
           choices: [['off', '关闭 · 保留转写与测量'], ['gemma', 'Gemma 4 · 本机', !variants.length && provider !== 'gemma'],
+            ...models.map(row => [row.id, row.name + (row.available ? '' : ' · 未配置'), !row.available && provider !== row.id]),
             ['local', '自定义本机音频服务']],
           onChange: understanding => save({ understanding }) }),
-        provider === 'gemma' ? h('div', null,
-          h(VoiceSelect, { label: 'Gemma 模型', value: settings.gemmaVariant, disabled: busy,
+        (provider === 'gemma' || models.some(row => row.id === provider)) ? h('div', null,
+          provider !== 'gemma' ? null : h(VoiceSelect, { label: 'Gemma 模型', value: settings.gemmaVariant, disabled: busy,
             choices: [...(analysis?.gemma ? [] : [[settings.gemmaVariant, '当前模型不可用', true]]),
               ...variants.map(row => [row.id, row.label])],
             onChange: gemmaVariant => save({ gemmaVariant }) }),
           h('div', { style: voiceGrid },
-            memorySelect('Gemma 显存预算', 'gemmaVramMiB', [0, 1024, 1536, 2048, 3072, 4096, 6144, 8192]),
+            memorySelect(provider === 'gemma' ? 'Gemma 显存预算' : '模型显存预算', 'gemmaVramMiB', [0, 1024, 1536, 2048, 3072, 4096, 6144, 8192]),
             memorySelect('预留显存', 'gemmaReserveMiB', [768, 1024, 1536, 2048, 3072, 4096])),
           h('div', { style: styles.fieldHint },
-            analysis?.gemma ? '按启动时的可用显存分配。显存紧张时先检查系统内存，余量允许才切换到 CPU。加载后保持常驻。' : '请先配置本机 Gemma 模型和音频组件。',
+            provider !== 'gemma' ? analysis?.reason || '首次分析时载入，使用独立本机服务处理原声。' : analysis?.gemma ? '按启动时的可用显存分配。显存紧张时先检查系统内存，余量允许才切换到 CPU。加载后保持常驻。' : '请先配置本机 Gemma 模型和音频组件。',
             memory?.mode === 'auto' ? ' 本次预算 ' + memory.target + ' MiB。' :
               memory?.mode === 'cpu' ? ' 本次使用 CPU。' : ''),
           analysis?.loaded ? h('button', { type: 'button', style: styles.linkButton, disabled: busy, onClick: async () => {
             try { setAnalysis((await request('/voice/understanding', jsonPost({ action: 'release' }))).analysis) }
             catch (e) { setError(e.message) }
-          } }, '释放 Gemma') : null,
+          } }, provider === 'gemma' ? '释放 Gemma' : '释放模型') : null,
         ) : null,
         provider === 'local' ? h('div', null,
           h('div', { style: styles.fieldHint }, '请先启动支持 WAV input_audio 的本机服务。仅连接 127.0.0.1 的 /v1/chat/completions。'),
@@ -3097,7 +3104,7 @@ window.__ModuleLoader__.load({
 
     const featureNames = {
       read: '朗读', conversation: '对话', create: '语音合成',
-      dictate: '听写', listen: '语音对话', transcribe: '录音转写',
+      dictate: '听写', listen: '语音对话', transcribe: '录音转写', understanding: '原声理解',
     }
 
     const modelTabs = [
@@ -3133,7 +3140,7 @@ window.__ModuleLoader__.load({
         try {
           const result = await request('/voice/models', release ? jsonPost({ action: 'release', model: 'idle' }) : undefined)
           const labels = { gemma: 'Gemma', nano: 'Nano', paraformer: 'Paraformer', v5turbo: 'V5 Turbo' }
-          const names = ids => ids.map(id => labels[id]).join('、')
+          const names = ids => ids.map(id => labels[id] || state?.choices?.find(row => row.id === id)?.name || id).join('、')
           const size = value => value == null ? '未知' : (value / 1024).toFixed(1) + ' GiB'
           const { memory, models, released, skipped } = result
           const idle = Object.keys(models).filter(id => models[id] === 'ready')
@@ -3164,7 +3171,7 @@ window.__ModuleLoader__.load({
             if (signal.aborted) return
             if (!result?.prompts) throw new Error('请重启 DSH 以加载新版模型管理。')
             setState(result)
-            if (result.turbo?.phase === 'loading') timer = setTimeout(load, 1200)
+            if (result.turbo?.phase === 'loading' || result.choices?.some(item => ['loading', 'busy'].includes(item.phase))) timer = setTimeout(load, 1800)
           } catch (err) { if (!signal.aborted) setError(err.message) }
         }
         void load()
@@ -3196,8 +3203,11 @@ window.__ModuleLoader__.load({
           setCopy({ id, text })
         }
       }
+      const audioRows = (state?.choices || []).filter(row => row.kind === 'understanding')
+      const hardware = state?.hardware
+      const gib = n => n == null ? '未知' : (n / 1024).toFixed(1) + ' GiB'
       function group(kind, title) {
-        const rows = registry?.[kind] || []
+        const rows = kind === 'understanding' ? audioRows.map(row => ({ ...row, extension: true, uses: [kind] })) : registry?.[kind] || []
         const configure = registry?.tts.some(item => item.id === 'configured') ? '编辑合成引擎' : '接入合成引擎'
         return h(SettingsCard, { title, badge: kind === 'tts' ? h('button', {
           type: 'button', style: styles.linkButton, disabled: !!ttsBusy, onClick: () => {
@@ -3209,16 +3219,17 @@ window.__ModuleLoader__.load({
           !registry ? h('div', { style: styles.muted }, '正在读取引擎…') : null,
           rows.map(row => {
             const v5 = row.id === 'v5turbo'
-            const setup = v5 || row.funasr
+            const extra = state?.choices?.find(item => item.id === row.id)
+            const setup = v5 || row.funasr || row.extension
             const asr = row.funasr && asrStatus?.engines?.find(item => item.id === row.id)
-            const available = v5 ? state?.v5Available : asr?.available
-            const loaded = v5 ? state?.turbo?.phase === 'ready' : asr?.loaded
-            const loading = pending === row.id || (v5 && state?.turbo?.phase === 'loading')
-            const control = available && (v5 || asr?.managed)
-            const device = v5 ? state?.turbo?.device : asr?.device
+            const available = v5 ? state?.v5Available : extra?.available ?? asr?.available
+            const loaded = v5 ? state?.turbo?.phase === 'ready' : extra?.loaded ?? asr?.loaded
+            const loading = pending === row.id || ['busy', 'loading'].includes(extra?.phase) || (v5 && state?.turbo?.phase === 'loading')
+            const control = (available || loaded) && (v5 || asr?.managed || extra)
+            const device = v5 ? state?.turbo?.device : extra?.device || asr?.device
             const deviceLabel = device === 'auto' ? '自动选择 GPU / CPU' : device === 'cpu' ? 'CPU' : device === 'cuda' ? 'GPU' : ''
             const label = loading ? '处理中…' : loaded ? '释放模型' : '预热'
-            const status = available ? loaded ? '已加载' : '可用' : available == null ? '检测中' : row.configured ? '未就绪' : '未配置'
+            const status = available ? loaded ? '已加载' : '可用' : available == null ? '检测中' : row.configured || extra?.configured ? '未就绪' : '未配置'
             const origin = row.cloud ? '跟随 DSH' : row.remote ? '远程' : row.id === 'sensevoice' ? '内置' : '本机'
             const copied = copy?.id === row.id
             const disabled = !state?.prompts?.[row.id]
@@ -3228,7 +3239,8 @@ window.__ModuleLoader__.load({
                 ...(focused ? { paddingLeft: 10, borderLeft: '3px solid ' + BRAND, background: 'color-mix(in srgb, ' + BRAND + ' 5%, transparent)' } : {}) } },
               h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 } },
                 h('div', { style: { flex: '1 1 140px', minWidth: 0 } },
-                  h('div', { style: styles.fieldLabel }, row.name),
+                  h('div', { style: styles.fieldLabel }, row.name,
+                    extra?.recommended ? h('span', { style: { ...styles.chip, color: SUCCESS, background: SUCCESS_BG, marginLeft: 6 } }, '硬件推荐') : null),
                   h('div', { style: styles.fieldHint }, row.uses.map(use => featureNames[use]).join(' · '),
                     deviceLabel ? ' · ' + deviceLabel : ''),
                 ),
@@ -3244,6 +3256,10 @@ window.__ModuleLoader__.load({
                   onClick: () => void copyPrompt(row.id),
                 }, '复制配置提示词') : null,
               ),
+              extra ? h('div', { style: { ...styles.fieldHint, marginTop: 5 } },
+                [extra.framework, extra.description, extra.loaded ? '' : '启动需可用内存 ' + gib(extra.requiredMiB),
+                  extra.requiredVramMiB ? '可用显存 ' + gib(extra.requiredVramMiB) : '', extra.fitReason,
+                  extra.configured && extra.reason].filter(Boolean).join(' · ')) : null,
               row.id === 'local-asr' ? h(LocalAsrSettings, { onSaved: onAsrSaved }) : null,
               copied && !copy.text ? h('div', { role: 'status', style: { ...styles.fieldHint, marginTop: 6 } },
                 row.name + ' 提示词已复制，请粘贴给能操作本机的 AI。') : null,
@@ -3267,7 +3283,10 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', style: styles.button, onClick: recheck }, '重新检测')),
           error ? h('div', { role: 'alert', style: styles.inlineError }, error) : null,
           all ? h(SettingsCard, { title: '本机模型与内存' },
-            h('div', { style: styles.fieldHint }, 'Gemma、托管 FunASR 和 V5 Turbo 不会因空闲或内存紧张自动卸载。只释放当前闲置的模型，下次使用会重新加载。'),
+            hardware ? h('div', { style: { ...styles.fieldLabel, marginBottom: 6 } },
+              [hardware.platform + ' · ' + hardware.arch, hardware.threads + ' 线程', '可用内存 ' + gib(hardware.availableMiB),
+                '可用显存 ' + gib(hardware.vramMiB)].join(' · ')) : null,
+            h('div', { style: styles.fieldHint }, '按当前可用资源估算扩展模型的适配性，优先已配置的模型。推荐不会自动切换、下载或加载模型。已加载模型可手动释放。'),
             h('div', { style: { ...styles.buttonRow, flexWrap: 'wrap', marginTop: 8 } },
               h('button', { type: 'button', style: styles.button, disabled: !!pending, onClick: () => manageMemory(false) }, '查看内存与模型'),
               h('button', { type: 'button', style: styles.button, disabled: !!pending, onClick: () => manageMemory(true) }, '释放闲置模型')),
@@ -3280,7 +3299,8 @@ window.__ModuleLoader__.load({
             h(TtsEngineSettings, {
               key: JSON.stringify(engine?.values || null), engine, busy: ttsBusy, onSave: onSaveTts, onCheck: onCheckTts,
             })) : null,
-          all || tab === 'understanding' ? h(UnderstandingSettings, { version }) : null,
+          all || tab === 'understanding' ? h(UnderstandingSettings, { version, models: audioRows }) : null,
+          (all || tab === 'understanding') && audioRows.length ? group('understanding', '原声模型与运行环境') : null,
         ),
       )
     }
@@ -3697,7 +3717,7 @@ window.__ModuleLoader__.load({
       const cloud = Boolean(selectedEngine?.cloud)
       const engineMissing = external && !cloud && !engineReady
       const localService = engine === 'local-asr'
-      const engineCold = selectedEngine?.funasr && engineReady && !selectedEngine.loaded
+      const engineCold = (selectedEngine?.funasr || selectedEngine?.extension) && engineReady && !selectedEngine.loaded
 
       return h('div', null,
         h('div', { style: styles.toolbar },
@@ -3715,8 +3735,8 @@ window.__ModuleLoader__.load({
             },
           }, engines.map((item) => h('option', { key: item.id, value: item.id }, item.builtin ? item.name : `${item.name}${item.available ? '' : item.cloud || item.managed ? '（未就绪）' : '（未配置）'}`))),
           h('select', {
-            style: { ...styles.select, flex: 'none', width: 70 }, value: cloud ? 'auto' : language,
-            disabled: Boolean(activeTask || cloud), 'aria-label': '转写语言',
+            style: { ...styles.select, flex: 'none', width: 70 }, value: cloud || selectedEngine?.extension ? 'auto' : language,
+            disabled: Boolean(activeTask || cloud || selectedEngine?.extension), 'aria-label': '转写语言',
             onChange: (event) => setLanguage(event.target.value),
           }, LANGUAGES.map(([value, label]) => h('option', { key: value, value }, label))),
           activeTask
@@ -3741,9 +3761,9 @@ window.__ModuleLoader__.load({
                 }, '去配置'),
                 h('button', {
                   type: 'button', style: styles.button, disabled: engineBusy === 'check',
-                  onClick: () => void (localService ? loadSpeech() : checkAsrEngine()),
+                  onClick: () => void (localService || selectedEngine?.extension ? loadSpeech() : checkAsrEngine()),
                 }, engineBusy === 'check' ? '检测中…' : '重新检测'),
-                !localService && asrStatus?.configured === false && asrStatus?.hint
+                !localService && !selectedEngine?.extension && asrStatus?.configured === false && asrStatus?.hint
                   ? h('span', { style: styles.muted }, asrStatus.hint)
                   : null,
               ),

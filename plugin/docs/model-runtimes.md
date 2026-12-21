@@ -1,0 +1,104 @@
+# RealVoice 本机模型与推理环境
+
+在「模型管理」查看六个扩展模型的本机状态、硬件推荐和配置提示词。模型权重、Python 虚拟环境、服务器和音色都留在运行 DSH Host 的电脑上。首次使用或主动预热时才启动对应进程。仅打开列表、安装插件或复制提示词均不会下载或载入权重。
+
+| 操作入口 | 模型 ID | 本机环境 | 额外可用内存估算 |
+| --- | --- | --- | --- |
+| 录音转写、听写、语音对话输入 | `zipformer` | sherpa-onnx，中文 Small CTC INT8，CPU | 384 MiB |
+| 同上 | `qwen3-asr` | sherpa-onnx，Qwen3-ASR 0.6B INT8，CPU | 2560 MiB |
+| 语音合成 | `piper` | sherpa-onnx，中文小雅 medium，CPU | 512 MiB |
+| 语音合成、授权参考音色 | `indextts` | IndexTTS 2.5，独立 PyTorch 环境 | 8192 MiB，默认另需 6144 MiB 可用显存加预留 |
+| 原声理解 | `midasheng` | MiDashengLM 0.6B Q4_K_M 与专用 llama.cpp 分支 | 1536 MiB |
+| 原声理解 | `lfm3` | LFM3-Audio-2B Q4_K_M 与新版 llama.cpp | 3072 MiB |
+
+估算用于筛选，实际峰值与音频长度、模型、量化和推理框架有关。启动门槛还包括系统预留，默认 4096 MiB。Windows 取可用物理内存与提交余量的较小值。显存只在能够确认单张 NVIDIA 卡时参与 CUDA 准入。内存不足或无法读取余量时会说明原因。内存预留可按[本机运行环境](./realvoice-runtime.md)调整。扩展配置中的 `cudaReserveMiB` 用于 IndexTTS，默认 1024。两款原声模型使用面板的显存预算与预留，预算为 0 时仅用 CPU。
+
+推荐按任务分组，先筛掉资源不满足的组合，优先已加载、文件齐备的模型。可用线程达到 4 且余量允许时优先推荐 Qwen3-ASR 和 LFM3，普通朗读优先 Piper。未安装的推荐项可作为安装建议。面板中的文件检查不能判断权重内容、驱动或运行时 ABI，实际可用性请通过预热和样音确认。不会自动替换当前选择或转用云端。
+
+## 运行随包脚本
+
+以下 PowerShell 示例从已安装插件的根目录或源码的 `plugin` 目录执行。准备 Node.js 22 和 [uv](https://docs.astral.sh/uv/)。在「模型管理」复制对应模型的配置提示词，可以看到 DSH 使用的配置文件位置。把下方 `$boot` 对应到该文件的父目录。示例使用独立测试目录，先验证，再按需要在目标环境中执行。
+
+```powershell
+$script = (Resolve-Path './skills/realvoice-setup/scripts/models.mjs').Path
+$root = Join-Path $HOME 'RealVoiceModels'
+$boot = Join-Path $HOME 'RealVoiceTest/audio-workbench'
+node $script --help
+```
+
+每次只运行需要的命令。仅加 `--install` 允许联网准备所选模型及依赖，已有自定义布局请自行准备文件。仅加 `--commit` 会在本地检查通过后合并配置。两者可一起使用。两个开关都省略时，只检查本地文件和运行时，不写配置、不下载模型。运行时检查会导入库或执行指定的服务器帮助命令，请只使用可信的本机配置、代码和权重。
+
+### 轻量转写与合成
+
+```powershell
+node $script zipformer --root $root --bootstrap $boot --install --commit
+node $script piper --root $root --bootstrap $boot --install --commit
+node $script qwen3-asr --root $root --bootstrap $boot --install --commit
+```
+
+三个模型由 ONNX Runtime 按配置的线程数执行推理，限制每个子进程内额外的 BLAS 线程池，减少内存提交量。三个模型共用 `$root/sherpa` 中的 Python 3.10 虚拟环境，使用 sherpa-onnx 2.0.4、NumPy 2.2.6。需要 curl 与 tar。脚本从 sherpa-onnx 官方发行页获取指定压缩包并校验 SHA-256。网络不稳定时可先下载 [Zipformer 中文包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01.tar.bz2)、[Piper 中文包](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-zh_CN-xiao_ya-medium.tar.bz2) 或 [Qwen3-ASR 0.6B 包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2)，在对应命令后附加 `--archive (Resolve-Path './文件名.tar.bz2').Path`。离线准备 Python 依赖需要本机已有 uv 缓存或可用的本地软件源。
+
+使用按停顿分段的录音时间戳，单段最长 28 秒。Zipformer 使用中文模型，Qwen3-ASR 自动判断语言。已准备其他 Piper 音色时，使用适配 sherpa-onnx 的 VITS 目录，保留模型、`tokens.txt`、词典或 `espeak-ng-data`，数字和日期规则按文件存在情况启用。每个配置一次选择一个 Piper 声音。
+
+### IndexTTS 2.5
+
+准备 Git、Git LFS 和匹配 PyTorch 的驱动，参考[项目安装说明](https://github.com/index-tts/index-tts/blob/main/docs/README_zh.md)及[模型说明](https://huggingface.co/IndexTeam/IndexTTS-2.5)。主权重之外还需要辅助权重、独立 Python 环境和下载缓存，安装前留足空间。安装脚本克隆官方代码，执行 `uv sync --python 3.10`，下载 2.5 检查点并调用官方辅助模型准备函数。默认不启用 WebUI、DeepSpeed、额外 CUDA 内核或情绪文字模型。已有源码目录将复用，不自动更新。
+
+```powershell
+node $script indextts --root $root --bootstrap $boot --install --commit
+```
+
+默认使用 CUDA。要手动试用 CPU，可先在下方配置指定 `device` 为 `cpu`，再按同一命令安装。CPU 的耗时和内存需求可能较高。工作台「音色库 → 添加参考音色」选择 IndexTTS 2.5，使用本人或有授权的清晰独白，核对原话和语言，试听成功后启用。原话用于音色校对，模型输入包含样本、目标语言和待合成文字。参考音色绑定引擎，不能直接使用 V5 Turbo 的授权。撤销授权会取消进行中的对应请求。Piper 和 IndexTTS 在「语音合成」制作 WAV，DSH 原生朗读和语音对话输出保留原有选项。
+
+### 两款原声理解模型
+
+分别构建服务器，保留各自的依赖库。[MiDashengLM](https://huggingface.co/mispeech/midashenglm-0.6b-gguf) 使用 [zhoukezi 的专用分支](https://github.com/zhoukezi/llama.cpp)。[LFM3-Audio-2B](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF) 需要支持 LFM3 音频的主线版本，至少 b11960。这里启用音频输入和文字输出。
+
+安装 Git、CMake、C++ 编译工具链。以下命令每次选一个 ID 运行，Windows 多配置生成器会自动使用 Release 子目录。准备现成构建时也可将完整服务器目录放在 `$root/<ID>/bin` 下并跳到最后一行。
+
+```powershell
+$id = 'midasheng'  # 或 lfm3
+$repo = @{midasheng='zhoukezi/llama.cpp'; lfm3='ggml-org/llama.cpp'}[$id]
+$base = Join-Path $root $id
+$src = Join-Path $base 'src'
+$build = Join-Path $base 'build'
+git clone --depth 1 "https://github.com/$repo.git" $src
+cmake -S $src -B $build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DLLAMA_CURL=OFF
+cmake --build $build --config Release --target llama-server --parallel 2
+$bin = Join-Path $build 'bin'
+if (Test-Path "$bin/Release/llama-server.exe") { $bin = Join-Path $bin 'Release' }
+New-Item -ItemType Directory -Force "$base/bin" | Out-Null
+Copy-Item "$bin/*" "$base/bin/" -Recurse
+node $script $id --root $root --bootstrap $boot --install --commit
+```
+
+有相应 CUDA 开发环境时可将构建选项改为 `-DGGML_CUDA=ON`。脚本下载配套 GGUF 与音频投影文件，并检查服务器命令行选项。请在「模型管理 → 原声理解」选定目标模型后再预热。Host 只在本机回环地址启动服务，使用临时凭证和随机模型别名。更换服务端或模型文件后先释放旧进程。
+
+## 自定义目录与检查
+
+配置文件名为 `models-v1.json`。根目录必须是绝对路径，内部路径相对于该根目录，不能写入外部路径、启动参数或凭证。下面是自定义布局示例，实际使用时只保留已准备的项。Linux 和 macOS 虚拟环境使用 `bin/python`，服务器文件名一般为 `llama-server`。本轮实测平台为 Windows x64。
+
+```json
+{
+  "version": 1,
+  "root": "D:/RealVoiceModels",
+  "cudaReserveMiB": 1024,
+  "models": {
+    "zipformer": { "python": "sherpa/Scripts/python.exe", "directory": "zipformer" },
+    "qwen3-asr": { "python": "sherpa/Scripts/python.exe", "directory": "qwen3", "variant": "0.6b", "threads": 4 },
+    "piper": { "python": "sherpa/Scripts/python.exe", "directory": "piper", "model": "zh_CN-xiao_ya-medium.onnx", "name": "小雅", "language": "zh" },
+    "indextts": { "python": "index-tts/.venv/Scripts/python.exe", "source": "index-tts", "directory": "index-tts/checkpoints", "device": "cuda" },
+    "midasheng": { "server": "midasheng/bin/llama-server.exe", "model": "midasheng/backbone-Q4_K_M.gguf", "projector": "midasheng/mmproj-f32.gguf" },
+    "lfm3": { "server": "lfm3/bin/llama-server.exe", "model": "lfm3/LFM3-Audio-2B-Q4_K_M.gguf", "projector": "lfm3/mmproj-LFM3-Audio-2B-Q4_K_M.gguf" }
+  }
+}
+```
+
+未创建独立文件时也可以在现有 `realvoice.json` 的 `models` 中声明。独立文件存在时整体优先，不会拼接不同根目录。请勿把已有配置改成示例路径。若已手动配置，去掉 `--install` 后检查目标 ID。预热失败时检查配套文件、依赖版本、可用内存及显存。在模型管理中重新检测并重试。
+
+## 验收
+
+1. 进入「模型管理」确认框架、推荐和就绪状态。预热、再次使用、释放后应分别看到已加载、复用和未加载。加载中与正在推理的模型会跳过释放。
+2. 用 Piper 生成一段中文 WAV，导入「录音与分析」，分别选择已准备的识别模型。应产生非空的分段结果，能回听、校对及导出。
+3. 用已授权的 IndexTTS 音色生成样音，检查非静音、语速与语言。用同一份合成样音分别测试两种原声模型，检查声音描述和相对时间范围。
+4. 会话工具 `audio_workbench_models` 可执行 `status`、`prepare` 和 `release`。检查 `choices` 中的 `fitReason` 及 `recommended`，用表中的 ID 指定模型。语音识别沿用 `engine`，语音合成沿用 `provider`。

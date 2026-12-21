@@ -1,0 +1,23 @@
+// Pure descriptors shared by discovery, selection, memory admission and tools.
+// These are incremental MiB estimates, not weight sizes or minimum RAM specs.
+export const extensions = Object.freeze({
+  zipformer: { name: 'Zipformer Small · 中文', kind: 'asr', framework: 'sherpa-onnx', ram: 384,
+    description: '低内存中文听写，按停顿分段。', languages: ['auto', 'zh'] },
+  'qwen3-asr': { name: 'Qwen3-ASR', kind: 'asr', framework: 'sherpa-onnx', ram: 2560,
+    description: '多语言及中文方言，自动识别语种。', languages: ['auto'] },
+  piper: { name: 'Piper', kind: 'tts', framework: 'sherpa-onnx', ram: 512,
+    description: '轻量离线朗读，按已安装音色合成。' },
+  indextts: { name: 'IndexTTS 2.5', kind: 'tts', framework: 'PyTorch', ram: 8192, cuda: 6144,
+    description: '使用独立授权的参考音色进行单人或多角色配音。' },
+  midasheng: { name: 'MiDashengLM 0.6B', kind: 'understanding', framework: 'MiDasheng llama.cpp', ram: 1536,
+    description: '轻量原声描述，需要专用服务器和投影文件。' },
+  lfm3: { name: 'LFM3-Audio-2B', kind: 'understanding', framework: 'llama.cpp', ram: 3072,
+    description: '本机原声问答与声音事件复听。' },
+})
+
+export const extensionIds = Object.keys(extensions)
+export const idsFor = kind => extensionIds.filter(id => extensions[id].kind === kind)
+export const managedAudio = ['gemma', ...idsFor('understanding')]
+export const managedIds = ['gemma', 'v5turbo', 'paraformer', 'nano', ...extensionIds]
+export const sherpaAsr = idsFor('asr')
+export const localSynthesis = idsFor('tts')

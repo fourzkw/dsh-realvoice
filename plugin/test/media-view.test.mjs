@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { apply } from '../host/index.js'
+import { registerTestWorkbench } from './host-fixture.mjs'
 import { pcmToWav } from '../host/speech.js'
 import { measure, transcriptOf } from '../host/media-evidence.js'
 import { recordingDir } from '../host/storage.js'
@@ -59,7 +59,7 @@ async function harness(t) {
       }
     },
   }
-  apply(ctx, { dataRoot })
+  registerTestWorkbench(ctx, { dataRoot })
   t.after(async () => {
     for (const fn of disposers.reverse()) await fn?.()
     await fs.rm(root, { force: true, recursive: true, maxRetries: 3 })
@@ -79,7 +79,8 @@ async function harness(t) {
 test('model controls are shared between the validated session tool and panel', async t => {
   const { run, routes } = await harness(t)
   const state = unpack(await run('models', { action: 'status' }))
-  assert.deepEqual(state.models, { gemma: 'cold', v5turbo: 'cold', paraformer: 'cold', nano: 'cold' })
+  assert.deepEqual(state.models, { gemma: 'cold', v5turbo: 'cold', paraformer: 'cold', nano: 'cold',
+    zipformer: 'cold', 'qwen3-asr': 'cold', piper: 'cold', indextts: 'cold', midasheng: 'cold', lfm3: 'cold' })
   const route = routes.get('/api/audio-workbench/voice/models')
   const panel = await route(new Request('http://dsh/'))
   assert.deepEqual((await panel.json()).models, state.models)

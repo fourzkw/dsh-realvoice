@@ -3,6 +3,7 @@
  */
 import path from 'node:path'
 import { readJsonFile, writeJsonAtomic } from './storage.js'
+import { managedAudio } from './model-catalog.js'
 import { enginesFor } from './engine-registry.js'
 
 export class VoiceError extends Error {
@@ -70,7 +71,7 @@ function checkedProfile(value) {
   if (out.schemaVersion !== 1 || !Number.isSafeInteger(out.revision) || out.revision < 0
     || !['follow', ...conversationEngines].includes(out.conversationEngine)
     || !inputEngines.includes(out.inputEngine)
-    || !['off', 'local', 'gemma'].includes(out.understanding)
+    || !['off', 'local', ...managedAudio].includes(out.understanding)
     || !Object.hasOwn(gemmaModels, out.gemmaVariant)
     || ![0, 1024, 1536, 2048, 3072, 4096, 6144, 8192].includes(out.gemmaVramMiB)
     || ![768, 1024, 1536, 2048, 3072, 4096].includes(out.gemmaReserveMiB)

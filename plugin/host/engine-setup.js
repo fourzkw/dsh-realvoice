@@ -1,3 +1,4 @@
+import { extensions } from './model-catalog.js'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +24,7 @@ export async function setupPrompts(store) {
   const folder = typeof modelDir === 'string' && path.isAbsolute(modelDir) ? path.join(modelDir, 'RealVoice') : null
   const version = (await readJsonFile(manifest))?.version
   const engines = [...FUNASR_ENGINES, { id: 'v5turbo', name: 'GPT-SoVITS V5 Turbo' }]
-  return Object.fromEntries(engines.map(({ id, name }) => {
+  const prompts = Object.fromEntries(engines.map(({ id, name }) => {
     const tts = id === 'v5turbo'
     const section = tts ? 'tts' : 'asr.' + id
     const goal = tts ? '用已授权的测试音色生成一段非静音 48 kHz 单声道 WAV' : '用合成的测试录音得到非空文本和有效时间戳'
@@ -36,4 +37,17 @@ export async function setupPrompts(store) {
       '请运行随插件提供的 check.mjs 验证 ' + id + '，' + goal + '。反馈实际设备、检测结果、插件中的使用入口和未完成项。只安装依赖不能视为接入成功。',
     ].filter(Boolean).join('\n')]
   }))
+  const manual = display(fileURLToPath(new URL('../docs/model-runtimes.md', import.meta.url)))
+  const script = display(fileURLToPath(new URL('../skills/realvoice-setup/scripts/models.mjs', import.meta.url)))
+  for (const [id, model] of Object.entries(extensions)) {
+    prompts[id] = [
+      '请仅为运行 DSH 的这台电脑配置 RealVoice ' + version + ' 的 ' + model.name + '（' + id + '），使用 ' + model.framework + '。',
+      '先读本版本「' + manual + '」，检查硬件、磁盘和已有环境，按需准备该模型。请不要上传录音、修改驱动或切换默认引擎。',
+      '使用「' + script + '」检查后合并到「' + display(path.join(store.bootstrap, 'models-v1.json')) + '」，保留其他模型和音色。',
+      folder ? '新环境优先放在「' + display(folder) + '」。' : '',
+      '请在模型管理里预热，使用合成样例' + (id === 'indextts' ? '或经授权并绑定到该引擎的参考音色' : '') +
+        '验证实际推理并释放，报告设备、结果和未完成项。不要仅凭文件存在报告推理成功。',
+    ].filter(Boolean).join('\n')
+  }
+  return prompts
 }
