@@ -1,8 +1,10 @@
 # RealVoice for DeepSeek Harness
 
-**RealVoice helps AI understand audio in DeepSeek Harness.** Attach a recording to a chat and ask, “What can you hear in the pause between those two sentences?” RealVoice lines up the transcript, changes in volume, short sounds and steady tones. The assistant can use their timing to explain what happened. Click a timestamp to check the recording yourself.
+**RealVoice helps models in DeepSeek Harness (DSH) analyze complex audio and use sound to interpret video.**
 
-For video, the assistant can compare sounds with sampled frames. You can also review subtitles, narrate a script or talk to the assistant by voice. The controls use Chinese labels.
+Attach a recording and ask, “How many tones sounded between those two sentences?” RealVoice lines up the transcript, volume changes and tones on a timeline. For video, it can sample extra frames around a sound so a model that accepts images can check what happened on screen. Click a timestamp to replay the clip.
+
+The workbench also supports speech-to-text, text-to-speech, subtitle editing, multi-speaker voiceovers and voice chat. The controls use Chinese labels.
 
 ## Choose a model for your hardware
 
