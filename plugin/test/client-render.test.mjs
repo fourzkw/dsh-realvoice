@@ -321,8 +321,8 @@ test('reading and dictation stay separate and only independent conversation voic
     const options = select => Array.from(select.choices, pair => [...pair])
     assert.deepEqual(options(controls(read)[0]), [['official', '跟随 DSH'], ['v5turbo', 'GPT-SoVITS V5 Turbo']])
     assert.deepEqual(options(controls(chat)[0]), [['follow', '沿用朗读设置'], ['v5turbo', 'GPT-SoVITS V5 Turbo']])
-    assert.deepEqual(options(controls(dictate)[0]).map(([id]) => id), ['official', 'sensevoice', 'paraformer', 'nano', 'local-asr'])
-    assert.deepEqual(options(controls(chat).find(row => row.label === '语音识别')).map(([id]) => id), ['sensevoice', 'deepseek'])
+    assert.deepEqual(options(controls(dictate)[0]).map(([id]) => id), ['official', 'sensevoice', 'paraformer', 'nano', 'zipformer', 'qwen3-asr', 'local-asr'])
+    assert.deepEqual(options(controls(chat).find(row => row.label === '语音识别')).map(([id]) => id), ['sensevoice', 'zipformer', 'qwen3-asr', 'deepseek'])
     assert.deepEqual(controls(chat).map(s => s.label), ['对话', ...(linked ? [] : ['对话音色', '对话语速']), '语音识别', '自动朗读回复', '忙碌时', '语音检测灵敏度', '静音多久断句', '静音多久发送'])
     assert.doesNotMatch(JSON.stringify(chat), /"type":"details"|"type":"summary"/)
     return { tree, read, dictate, chat, selects: controls(read), dialogue: controls(chat) }
@@ -393,7 +393,7 @@ test('creation and engine management present actual engines and keep optional pr
   }
   const options = tree => Array.from(findComponent(tree, 'VoiceSelect').find(c => c.props.label === '合成引擎').props.choices, row => [...row])
   const plain = page('tts', 'TtsPage')
-  assert.deepEqual(options(plain), [['v5turbo', 'GPT-SoVITS V5 Turbo'], ['system', 'Windows 系统声音'], ['deepseek', 'DeepSeek 云端']])
+  assert.deepEqual(options(plain), [['v5turbo', 'GPT-SoVITS V5 Turbo'], ['piper', 'Piper'], ['indextts', 'IndexTTS 2.5'], ['system', 'Windows 系统声音'], ['deepseek', 'DeepSeek 云端']])
   const catalog = { ...registry, tts: synthesisCatalog({ windows: true, custom: { name: '示例服务' } }) }
   const named = page('tts', 'TtsPage', { registry: catalog })
   assert.deepEqual(options(named), [...options(plain), ['configured', '示例服务']])
@@ -406,7 +406,7 @@ test('creation and engine management present actual engines and keep optional pr
   const overview = collectText(manager).join(' ')
   assert.match(overview, /语音合成.*接入合成引擎.*GPT-SoVITS V5 Turbo.*朗读 · 对话 · 语音合成/)
   assert.match(overview, /语音识别.*SenseVoice.*听写 · 语音对话 · 录音转写/)
-  assert.equal(overview.split('复制配置提示词').length - 1, 3)
+  assert.equal(overview.split('复制配置提示词').length - 1, 7)
   assert.doesNotMatch(overview, /安装选项|设备与离线安装|离线包目录/)
   assert.doesNotMatch(overview, /配置 FunASR|本地命令行|HTTP 常驻服务/)
   assert.doesNotMatch(overview, /HTTP 语音服务|服务地址|API v2|本机参考音色|自定义合成引擎/)

@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
+import { extensions, sherpaAsr } from './model-catalog.js'
 import { ASR_ENGINES } from './asr-engine.js'
 import { VoiceError } from './voice-profile.js'
 
@@ -25,7 +26,7 @@ export function localWarmups({ tts, speech, asr }) {
         }
       },
     },
-    ...(asr?.canWarmupLocally ? ASR_ENGINES : []).map(({ id, name }) => ({
+    ...(asr?.canWarmupLocally ? [...ASR_ENGINES, ...sherpaAsr.map(id => ({ id, name: extensions[id].name }))] : []).map(({ id, name }) => ({
       kind: 'asr', engine: id, name,
       hint: '启动时加载选中的识别模型。手动接入的本机服务需提前启动。',
       supported: () => asr.canWarmupLocally(id),

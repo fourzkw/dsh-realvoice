@@ -1,7 +1,10 @@
 // Stable IDs belong to engines. Follow/official are user choices, persona is a
 // tool alias, and voice IDs only have meaning within the selected engine.
+import { extensions, localSynthesis, sherpaAsr } from './model-catalog.js'
+
 const synthesis = [
   { id: 'v5turbo', name: 'GPT-SoVITS V5 Turbo', uses: ['read', 'conversation', 'create'], references: true },
+  ...localSynthesis.map(id => ({ id, name: extensions[id].name, uses: ['create'], extension: true, references: id === 'indextts' })),
   { id: 'system', name: 'Windows 系统声音', uses: ['create'] },
   { id: 'deepseek', name: 'DeepSeek 云端', uses: ['create'], cloud: true },
   { id: 'configured', uses: ['create'] },
@@ -29,6 +32,7 @@ export const LOCAL_ASR = { id: 'local-asr', name: '自定义本机转写服务',
 const recognition = [
   { id: 'sensevoice', name: 'SenseVoice', uses: ['dictate', 'listen', 'transcribe'] },
   ...FUNASR_ENGINES.map(({ id, shortName }) => ({ id, name: shortName, uses: ['dictate', 'transcribe'], funasr: true })),
+  ...sherpaAsr.map(id => ({ id, name: extensions[id].name, uses: ['dictate', 'listen', 'transcribe'], extension: true })),
   LOCAL_ASR,
   { id: 'deepseek', name: 'DeepSeek 云端', uses: ['listen', 'transcribe'], cloud: true },
 ]

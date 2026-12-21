@@ -21,15 +21,18 @@ test('setup prompts target just the selected model, current profile and bundled 
   await save({ version: 1, root: store.bootstrap, tts: { voices: [{ prompt: 'never-copy-me' }] } })
   await fs.writeFile(path.join(store.bootstrap, 'asr-model-dir.json'), JSON.stringify({ modelDir: store.bootstrap }))
   const prompts = await setupPrompts(store)
-  assert.deepEqual(Object.keys(prompts), ['paraformer', 'nano', 'v5turbo'])
+  assert.deepEqual(Object.keys(prompts), ['paraformer', 'nano', 'v5turbo', 'zipformer', 'qwen3-asr', 'piper', 'indextts', 'midasheng', 'lfm3'])
   for (const [id, text] of Object.entries(prompts)) {
     assert.ok(text.includes('（' + id + '）'))
-    assert.ok(text.includes(path.basename(store.bootstrap)) && text.includes('realvoice.json'))
-    assert.ok(text.includes('SKILL.md') && text.includes('check.mjs'))
+    assert.ok(text.includes(path.basename(store.bootstrap)))
+    const legacy = ['paraformer', 'nano', 'v5turbo'].includes(id)
+    assert.ok(text.includes(legacy ? 'realvoice.json' : 'models-v1.json'))
+    assert.ok(text.includes(legacy ? 'SKILL.md' : 'model-runtimes.md'))
+    assert.ok(text.includes(legacy ? 'check.mjs' : 'models.mjs'))
     assert.ok(!text.includes('never-copy-me'))
     assert.ok(!text.includes(id === 'v5turbo' ? 'FunASR' : 'V5 Turbo'))
   }
-  await Promise.all(['SKILL.md', 'references/funasr.md', 'references/v5turbo.md', 'scripts/check.mjs']
+  await Promise.all(['SKILL.md', 'references/funasr.md', 'references/v5turbo.md', 'scripts/check.mjs', 'scripts/models.mjs', '../../docs/model-runtimes.md']
     .map(file => fs.access(new URL('../skills/realvoice-setup/' + file, import.meta.url))))
 })
 

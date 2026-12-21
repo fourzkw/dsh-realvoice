@@ -604,7 +604,7 @@ test('warm-up uses no conversation data, stopping live audio preserves the model
   assert.ok(starts[0].killed)
 })
 
-async function referenceFixture(t) {
+async function referenceFixture(t, engine = 'v5turbo') {
   const root = await temp(t)
   const recordingId = randomUUID(), folder = recordingDir(root, recordingId)
   await fs.mkdir(folder, { recursive: true })
@@ -613,11 +613,31 @@ async function referenceFixture(t) {
   await fs.writeFile(path.join(folder, 'recording.json'), JSON.stringify({ id: recordingId, durationMs: 5000 }))
   const refs = createReferenceVoices({ bootstrap: root })
   t.after(() => refs.dispose())
-  const input = { recordingId, startMs: 0, endMs: 4500, engine: 'v5turbo', prompt: '示例', name: '本地', language: 'zh' }
+  const input = { recordingId, startMs: 0, endMs: 4500, engine, prompt: '示例', name: '本地', language: 'zh' }
   await assert.rejects(refs.add(root, input), { code: 'need-consent' })
   const { id } = await refs.add(root, { ...input, authorized: true })
   return { root, refs, id }
 }
+
+test('reference grants and preview callbacks are restricted to the selected synthesis engine', async t => {
+  for (const engine of ['v5turbo', 'indextts']) {
+    const { refs, id } = await referenceFixture(t, engine)
+    const index = engine === 'indextts'
+    const allow = index ? refs.pinIndex : refs.pinTurbo
+    const other = index ? refs.pinTurbo : refs.pinIndex
+    await assert.rejects(allow(id, id), { code: 'reference-disabled' })
+    const ok = async () => Buffer.alloc(32)
+    const wrong = () => assert.fail('wrong engine called')
+    const { proof } = await refs.preview(id, signalForTest(), index ? wrong : ok, index ? ok : wrong)
+    await refs.change({ action: 'enable', id, proof })
+    await assert.rejects(other(id, id), { code: 'missing-reference' })
+    const grant = await allow(id, id)
+    assert.equal(grant.engine, engine)
+    await refs.change({ action: 'disable', id })
+    assert.equal(grant.signal.aborted, true)
+    grant.release()
+  }
+})
 
 test('revoking a V5 preview cancels pending audio and prevents reuse of the authorization', async t => {
   const { refs, id } = await referenceFixture(t)

@@ -4,6 +4,7 @@ import { loadDefineTool } from './tool-def.js'
 import { audioAttachments } from './attachment-audio.js'
 import { pickProviderId } from './official-speech.js'
 import { analyzeRecording } from './audio-insights.js'
+import { managedIds, localSynthesis, managedAudio } from './model-catalog.js'
 import { TTS_IDS, ASR_IDS } from './engine-registry.js'
 import { createRecovery, recoveryGuide } from './task-recovery.js'
 
@@ -188,9 +189,9 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
 
   return [
     readTool,
-    define('models', '查看本机资源、独立预热指定托管模型或按需释放闲置模型。prepare 无需音频或文本，Gemma 需事先启用。用户明确要求批量释放时才用 idle。跳过忙碌、加载中及宿主管理的模型。' + recoveryGuide, {
+    define('models', '查看本机资源、独立预热指定托管模型或按需释放闲置模型。prepare 无需音频或文本，原声理解模型需事先选择。用户明确要求批量释放时才用 idle。跳过忙碌、加载中及宿主管理的模型。' + recoveryGuide, {
       action: { type: 'string', required: true, enum: ['status', 'prepare', 'release', 'resume'] },
-      model: { type: 'string', enum: ['gemma', 'v5turbo', 'paraformer', 'nano', 'idle'],
+      model: { type: 'string', enum: [...managedIds, 'idle'],
         description: 'prepare 和 release 指定一个模型。idle 仅用于用户主动要求释放全部闲置模型。' },
       recoveryId: { type: 'string', description: '仅使用当前会话返回的恢复 ID。恢复时 status、release、resume 均需带上，每次使用最新 ID。' },
     }, async (call, args, signal, exec) => {
@@ -241,7 +242,8 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
       },
       async execute(args, exec) {
         const call = await resolveCall(ctx, store, exec)
-        return recovery.run(call, { kind: 'view', model: args.modalities?.includes('understanding') ? 'gemma' : undefined,
+        const provider = args.modalities?.includes('understanding') && (await profile.get()).understanding
+        return recovery.run(call, { kind: 'view', model: managedAudio.includes(provider) ? provider : undefined,
           async perform(owner, _signal, report, _marker, currentExec) {
             const { details, images, pressure } = await media.view(owner, args, currentExec)
             if (pressure) report(pressure)
@@ -260,7 +262,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
       + '已有转写时默认复用，除非用户要求重转写。', {
       recordingId,
       attachmentId: { type: 'string', description: '当前会话附件 ID，与 recordingId 二选一。' },
-      engine: { type: 'string', enum: [...ASR_IDS], description: '默认本地 SenseVoice。local-asr 使用用户已配置的本机转写服务。仅在用户明确要求且已确认发送音频时选择 deepseek 云端识别。' },
+      engine: { type: 'string', enum: [...ASR_IDS], description: '默认本地 SenseVoice。zipformer 为轻量中文识别，qwen3-asr 支持多语言。local-asr 使用用户已配置的本机转写服务。仅在用户明确要求且已确认发送音频时选择 deepseek 云端识别。' },
       language: { type: 'string', enum: ['auto', 'zh', 'en', 'ja', 'ko', 'yue'], description: '默认自动识别。' },
       force: { type: 'boolean', description: '用户要求时设 true，重新转写已有结果的录音。' },
       wait,
@@ -301,9 +303,9 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
     }),
     define('tts', '把用户给出的原文合成为一份可播放、可下载的 WAV。仅传 text 即可使用本地 GPT-SoVITS V5 Turbo，不改稿。'
       + '其他声音先查 audio_workbench_voices。仅用户明确要求且已确认发送文字时可用 deepseek。仍在运行时用 audio_workbench_task 查询。', {
-      provider: { type: 'string', enum: [...TTS_IDS, 'persona'], description: '纯文本默认 v5turbo，persona 使用语音对话音色。' },
+      provider: { type: 'string', enum: [...TTS_IDS, 'persona'], description: '纯文本默认 v5turbo。piper 为轻量本机合成，indextts 使用已授权的本机参考音色，persona 使用语音对话音色。' },
       text: { type: 'string', description: '要合成的文本，与 lines 二选一。' },
-      voiceId: { type: 'string', description: '当前引擎的音色 ID。v5turbo、persona 或多角色配音可省略。' },
+      voiceId: { type: 'string', description: '当前引擎的音色 ID。v5turbo、piper、indextts、persona 或多角色配音可省略。' },
       lines: { type: 'array', description: '2 至 40 行台词。', items: { type: 'object', additionalProperties: false, properties: {
         role: { type: 'string', required: true }, voiceId: { type: 'string', required: true }, text: { type: 'string', required: true },
       } } },
@@ -311,7 +313,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
       modelId: { type: 'string', description: '可选模型 ID，省略时用引擎默认模型。' },
       title: { type: 'string', description: '成品标题。' },
       speed: { type: 'number', description: '语速倍率，默认 1。' },
-      wait: { ...wait, description: 'V5 Turbo 默认等待最多 90 秒以覆盖首次加载。传 false 立即返回任务。' },
+      wait: { ...wait, description: 'V5 Turbo 和 IndexTTS 默认等待最多 90 秒以覆盖首次加载。传 false 立即返回任务。' },
     }, async (call, args, signal) => {
       return recovery.run(call, synthesisJob(tts, args.wait), signal, args)
     }),
@@ -349,7 +351,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
         engine: {
           available: engine.available, label: engine.label, models: engine.models, defaultModel: engine.defaultModel,
           maxTextLength: engine.maxTextLength, speeds: engine.speeds,
-          remote: engine.remote, ...(['deepseek', 'v5turbo'].includes(provider) ? { reason: engine.message } : {}),
+          remote: engine.remote, ...(['deepseek', 'v5turbo', ...localSynthesis].includes(provider) ? { reason: engine.message } : {}),
           ...(provider === 'deepseek' ? { allowed: settings.allowDeepSeekTts } : {}),
         },
         voices: voices.slice(offset, end), total: voices.length, nextCursor,
@@ -437,7 +439,7 @@ function synthesisJob(tts, wait) {
         input, signal, recovery: { report, previous } })
       if (wait === false) return synthesisResult(call, record)
       const result = await waitForTask(() => findSynthesis(tts, call, record.id),
-        item => item.status === 'running', true, signal, record.providerId === 'v5turbo' ? 90000 : WAIT_MS)
+        item => item.status === 'running', true, signal, ['v5turbo', 'indextts'].includes(record.providerId) ? 90000 : WAIT_MS)
       return synthesisResult(call, result)
     },
   }

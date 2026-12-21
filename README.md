@@ -131,11 +131,11 @@ Mia：We have time. Did you bring the recorder?
 
 | 任务 | 从哪里开始 | 按需扩展 |
 | --- | --- | --- |
-| [原声分析](./plugin/docs/audio-understanding.md) | 先用已有转写和声学测量核对时间。 | 在「原声理解」启用本机 Gemma 4 或自定义本机音频服务，针对片段提问。 |
-| [录音转写](./plugin/docs/asr-engine.md) | 默认使用本机 SenseVoice，首次使用可能需要下载模型。 | 本机 Paraformer、Fun-ASR-Nano、兼容 OpenAI 的本机转写服务，或 DeepSeek 云端识别。 |
-| [语音合成](./plugin/docs/tts-engine.md) | Windows 上可以先试已安装的系统音色。 | GPT-SoVITS V5 Turbo、DeepSeek 云端或自定义合成服务。 |
+| [原声分析](./plugin/docs/audio-understanding.md) | 先用已有转写和声学测量核对时间。 | 在「原声理解」启用 Gemma 4、MiDashengLM、LFM3-Audio-2B 或自定义本机音频服务，针对片段提问。 |
+| [录音转写](./plugin/docs/asr-engine.md) | 默认使用本机 SenseVoice，首次使用可能需要下载模型。 | 本机 Zipformer、Qwen3-ASR、Paraformer、Fun-ASR-Nano、兼容 OpenAI 的本机转写服务，或 DeepSeek 云端识别。 |
+| [语音合成](./plugin/docs/tts-engine.md) | Windows 上可以先试已安装的系统音色。 | Piper、IndexTTS 2.5、GPT-SoVITS V5 Turbo、DeepSeek 云端或自定义合成服务。 |
 
-在 **模型管理** 中可以复制模型配置提示词、查看内存余量、预热模型或释放闲置模型。准备环境后点击「重新检测」。处理视频或压缩音频时，部分格式还需要本机 FFmpeg。[本机运行环境与配置步骤](./plugin/docs/realvoice-runtime.md)
+[按硬件选择和安装本机模型](./plugin/docs/model-runtimes.md)。在 **模型管理** 中可以复制模型配置提示词、查看内存余量、预热模型或释放闲置模型。准备环境后点击「重新检测」。处理视频或压缩音频时，部分格式还需要本机 FFmpeg。[本机运行环境与配置步骤](./plugin/docs/realvoice-runtime.md)
 
 ### 资料和隐私
 

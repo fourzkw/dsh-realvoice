@@ -1,4 +1,5 @@
 import { VoiceError } from './voice-profile.js'
+import { extensionIds, managedAudio, sherpaAsr } from './model-catalog.js'
 import { TTS_IDS } from './engine-registry.js'
 import { TtsError } from './tts.js'
 import { parseCanonicalWav, SAMPLE_RATE } from './speech.js'
@@ -96,13 +97,15 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
   endpoint('setup', ['GET', 'POST'], async ({ request, data }) => {
     if (request.method === 'POST') {
       const { action, id } = data || {}
+      if (extensionIds.includes(id) && ['prepare', 'release'].includes(action)) return json(await models(action, id, request.signal))
       if (['paraformer', 'nano'].includes(id)) {
         if (action === 'release') { asr.release(id); return json({ released: true }) }
         if (action === 'prepare') return json(await asr.warmup(id, { localOnly: true, signal: request.signal }))
       }
       fail('setup-action', '请选择可预热或释放的本机模型。', 400)
     }
-    return json({ prompts: await setupPrompts(store), turbo: tts.turboState(),
+    const { hardware, choices } = await models('status', undefined, request.signal)
+    return json({ hardware, choices, prompts: await setupPrompts(store), turbo: tts.turboState(),
       v5Available: (await tts.voices('v5turbo')).engine.available })
   })
   endpoint('call', ['POST'], async ({ sessionId, request, data }) => json(await control(sessionId, data, request.signal)))
@@ -136,8 +139,8 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
   endpoint('profile', ['GET', 'POST'], async ({ request, data }) => {
     const previous = await profile.get()
     const settings = request.method === 'POST' ? await profile.update(data) : previous
-    if (previous.understanding === 'gemma' && ['understanding', 'gemmaVariant', 'gemmaVramMiB', 'gemmaReserveMiB']
-      .some(key => settings[key] !== previous[key])) media.localAudio.release()
+    if (managedAudio.includes(previous.understanding) && ['understanding', 'gemmaVariant', 'gemmaVramMiB', 'gemmaReserveMiB']
+      .some(key => settings[key] !== previous[key])) (media.audioModels?.[previous.understanding] || media.localAudio).release()
     const cloud = await speech.recognitionStatus()
     const synthesis = await speech.synthesisStatus()
     return json({
@@ -157,7 +160,9 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
   endpoint('understanding', ['GET', 'POST'], async ({ sessionId, data, request }) => {
     if (request.method === 'GET') return json({ analysis: await media.status() })
     if (data?.action === 'release') {
-      if (!media.localAudio.release()) fail('gemma-busy', 'Gemma 正在加载或分析，请稍后再释放。', 409)
+      const settings = await profile.get()
+      const selected = media.audioModels?.[settings.understanding] || media.localAudio
+      if (!selected.release()) fail('gemma-busy', '模型正在加载或分析，请稍后再释放。', 409)
       return json({ analysis: await media.status() })
     }
     if (!data?.recordingId || !['search', 'view', 'archive', 'stems'].includes(data.action)) fail('bad-query', '请先选择录音和分析方式。')
@@ -202,7 +207,7 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
   endpoint('reference-preview', ['POST'], async args => {
     const op = begin(args)
     try {
-      const { audio, proof } = await references.preview(args.data?.id, op.signal, tts.previewTurbo)
+      const { audio, proof } = await references.preview(args.data?.id, op.signal, tts.previewTurbo, store.managed?.preview)
       return new Response(audio, { headers: { ...noStore, 'content-type': 'audio/wav', 'x-preview-id': proof } })
     } finally { op.finish() }
   })
@@ -223,11 +228,12 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
       }
       const audio = await boundedAudio(request)
       const current = await profile.get(Number(revision))
-      const reader = await speech.recognition(current.inputEngine, op.signal, 'realtime')
-      await waitForProvider(reader.service, reader.providerId, reader.signal, {})
+      const reader = sherpaAsr.includes(current.inputEngine) ? await asr.managedRecognizer(current.inputEngine, op.signal, true)
+        : await speech.recognition(current.inputEngine, op.signal, 'realtime')
+      if (reader.service) await waitForProvider(reader.service, reader.providerId, reader.signal, {})
       const text = (await reader.transcribe(audio))?.text?.trim() || ''
       op.signal.throwIfAborted()
-      const extra = current.liveSounds && text ? await liveCues(profile, current, audio, op.signal, media.localAudio) : {}
+      const extra = current.liveSounds && text ? await liveCues(profile, current, audio, op.signal, media.audioModels?.[current.understanding] || media.localAudio) : {}
       op.signal.throwIfAborted()
       await profile.get(current.revision)
       return json({ text, engine: reader.engine, ...extra })

@@ -1,11 +1,13 @@
 ---
 name: realvoice-setup
-description: 为 DeepSeek Harness 的 RealVoice 插件配置或修复指定本机模型并验证接入。适用于 Paraformer、Fun-ASR-Nano 和 GPT-SoVITS V5 Turbo 的配置提示词，不处理其他应用的 Python 环境或模型训练。
+description: 为 DeepSeek Harness 的 RealVoice 插件配置或修复指定本机模型并验证接入。适用于 Paraformer、Fun-ASR-Nano、GPT-SoVITS V5 Turbo、Zipformer、Qwen3-ASR、Piper、IndexTTS 2.5、MiDashengLM 和 LFM3-Audio-2B，不处理其他应用的 Python 环境或模型训练。
 ---
 
 # RealVoice 本机模型接入
 
 使用与当前插件一起分发的这份规范。相对路径从本文件所在目录解析。先核对 [插件版本](../../package.json) 和提示词中的版本。若版本不同，找到当前启用的插件目录和对应规范再继续。操作目标是 DSH Host 所在的电脑。
+
+若目标 ID 为 `zipformer`、`qwen3-asr`、`piper`、`indextts`、`midasheng` 或 `lfm3`，使用[扩展模型手册](../../docs/model-runtimes.md)和 [models.mjs](./scripts/models.mjs)，只准备指定模型。完成手册中的预热、实际推理和释放验证后汇报结果。以下步骤适用于另外三款引擎。
 
 ## 确定配置位置
 

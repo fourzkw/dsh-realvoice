@@ -7,6 +7,7 @@ import { largeStartMiB } from './model-resources.js'
 const TTL = 30 * 60 * 1000
 const MAX_RETRIES = 2
 const MAX_RELEASES = 2
+import { extensionIds, localSynthesis } from './model-catalog.js'
 const labels = { scan: '整段扫描', transcription: '转写', tts: '语音合成', prepare: '模型预热', search: '声音检索', view: '原声分析' }
 const stale = () => new VoiceError('recovery-stale', '恢复请求已失效。请检查原任务状态，勿重复提交。', 409)
 export const memoryBlocked = error => ['system-memory', 'asr-memory', 'turbo-memory'].includes(error?.code)
@@ -102,7 +103,9 @@ export function createRecovery(ctx, store, models) {
       if (blocked || closed || disposed || !memoryBlocked(error) || entry.generation !== generation(entry.session)) return
       blocked = true
       entry.marker = marker || prior?.marker
-      if (entry.marker?.provider === 'v5turbo') job.model = 'v5turbo'
+      if (['v5turbo', ...localSynthesis].includes(entry.marker?.provider)) job.model = entry.marker.provider
+      if (extensionIds.includes(error.resource)) job.model = error.resource
+      if (error.resource === 'qwen3-large') job.model = 'qwen3-asr'
       if (error.resource === 'gemma' || error.resource === 'e4b-qat') job.model = 'gemma'
       entry.requiredMiB = error.requiredMiB
       entry.probeFailed = error.probeFailed
