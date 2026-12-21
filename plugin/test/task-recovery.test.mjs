@@ -130,6 +130,21 @@ test('a foreground failure gives the AI a scoped plan, only explicit release can
   await assert.rejects(f.manage('resume', undefined, id), stale)
 })
 
+test('retry rechecks, releases only an explicitly named idle candidate and continues exactly once', async t => {
+  const f = await fixture(t)
+  f.memory.commitMiB = 6000
+  f.phases.v5turbo = 'ready'
+  const { recoveryId: id } = (await f.manage('prepare', 'gemma')).recovery
+  assert.equal((await f.manage('retry', undefined, id)).recovery.next, 'release')
+  await assert.rejects(f.manage('retry', 'idle', id), { code: 'recovery-model' })
+  await assert.rejects(f.manage('retry', 'v5turbo', id, 'b'), stale)
+  assert.deepEqual(f.released, [])
+  assert.equal((await f.manage('retry', 'v5turbo', id)).prepared, true)
+  assert.deepEqual(f.released, ['v5turbo'])
+  assert.deepEqual(f.starts, ['gemma'])
+  await assert.rejects(f.manage('retry', undefined, id), stale)
+})
+
 test('memory restoration needs no release and an unreadable counter never recommends an eviction', async t => {
   const f = await fixture(t)
   f.memory.commitMiB = NaN

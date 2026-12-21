@@ -90,22 +90,27 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
   endpoint('local', ['GET'], () => json(localState()))
   endpoint('models', ['GET', 'POST'], async ({ request, data }) =>
     json(await models(request.method === 'GET' ? 'status' : data?.action, data?.model, request.signal)))
+  endpoint('registry', ['GET', 'POST'], async ({ request, data }) => {
+    if (request.method === 'GET') return json(await store.registry.settings())
+    if (data?.action !== 'add' && data?.id === (await profile.get()).understanding) {
+      fail('model-in-use', '请先在原声理解中切换或关闭该服务，再修改登记。', 409)
+    }
+    return json(await store.registry.update(data))
+  })
   endpoint('engines', ['GET'], async () => {
     const [synthesis, recognition] = await Promise.all([tts.catalog(), asr.catalog()])
     return json({ tts: synthesis, asr: recognition })
   })
   endpoint('setup', ['GET', 'POST'], async ({ request, data }) => {
     if (request.method === 'POST') {
-      const { action, id } = data || {}
-      if (extensionIds.includes(id) && ['prepare', 'release'].includes(action)) return json(await models(action, id, request.signal))
-      if (['paraformer', 'nano'].includes(id)) {
-        if (action === 'release') { asr.release(id); return json({ released: true }) }
-        if (action === 'prepare') return json(await asr.warmup(id, { localOnly: true, signal: request.signal }))
+      if (!['prepare', 'release'].includes(data?.action) || ![...extensionIds, 'nano', 'paraformer'].includes(data.id)) {
+        fail('setup-action', '请选择可预热或释放的本机模型。', 400)
       }
-      fail('setup-action', '请选择可预热或释放的本机模型。', 400)
+      const result = await models(data.action, data.id, request.signal)
+      return json(data.action === 'release' && !extensionIds.includes(data.id) ? { released: !result.skipped.length } : result)
     }
-    const { hardware, choices } = await models('status', undefined, request.signal)
-    return json({ hardware, choices, prompts: await setupPrompts(store), turbo: tts.turboState(),
+    const { hardware, choices, warnings, models: phases } = await models('status', undefined, request.signal)
+    return json({ hardware, choices, warnings, phases, prompts: await setupPrompts(store), turbo: tts.turboState(),
       v5Available: (await tts.voices('v5turbo')).engine.available })
   })
   endpoint('call', ['POST'], async ({ sessionId, request, data }) => json(await control(sessionId, data, request.signal)))
@@ -117,9 +122,9 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
 
   endpoint('turbo', ['GET', 'POST'], async ({ request, data }) => {
     if (request.method === 'GET') return json(tts.turboState())
-    if (data.action === 'prepare') return json(await tts.prepareTurbo())
-    if (data.action === 'release') return json(tts.releaseTurbo())
-    fail('turbo-action', '请选择预热或释放本地模型。', 400)
+    if (!['prepare', 'release'].includes(data.action)) fail('turbo-action', '请选择预热或释放本地模型。', 400)
+    await models(data.action, 'v5turbo', request.signal, { wait: false, cancelWarmup: true })
+    return json(tts.turboState())
   })
 
   endpoint('review', ['POST'], async ({ sessionId, data, request }) => {
@@ -161,8 +166,9 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
     if (request.method === 'GET') return json({ analysis: await media.status() })
     if (data?.action === 'release') {
       const settings = await profile.get()
-      const selected = media.audioModels?.[settings.understanding] || media.localAudio
-      if (!selected.release()) fail('gemma-busy', '模型正在加载或分析，请稍后再释放。', 409)
+      const selected = managedAudio.includes(settings.understanding) ? settings.understanding : 'gemma'
+      const result = await models('release', selected, request.signal)
+      if (result.skipped.length) fail('gemma-busy', '模型正在加载或分析，请稍后再释放。', 409)
       return json({ analysis: await media.status() })
     }
     if (!data?.recordingId || !['search', 'view', 'archive', 'stems'].includes(data.action)) fail('bad-query', '请先选择录音和分析方式。')
@@ -254,7 +260,7 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
     }
     const text = typeof data.text === 'string' && data.text.trim()
     if (!text || text.length > 1600) fail('bad-text', '单次朗读需为 1 至 1600 字。')
-    if (!TTS_IDS.includes(selected.provider)) fail('bad-voice', '请选择有效的合成引擎。')
+    if (!TTS_IDS.includes(selected.provider) && !await store.registry.get(selected.provider, 'tts')) fail('bad-voice', '请选择有效的合成引擎。')
     const op = begin(args)
     let streaming = false
     try {

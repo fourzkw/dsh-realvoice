@@ -7,12 +7,12 @@ import { largeStartMiB } from './model-resources.js'
 const TTL = 30 * 60 * 1000
 const MAX_RETRIES = 2
 const MAX_RELEASES = 2
-import { extensionIds, localSynthesis } from './model-catalog.js'
+import { extensionIds } from './model-catalog.js'
 const labels = { scan: '整段扫描', transcription: '转写', tts: '语音合成', prepare: '模型预热', search: '声音检索', view: '原声分析' }
 const stale = () => new VoiceError('recovery-stale', '恢复请求已失效。请检查原任务状态，勿重复提交。', 409)
 export const memoryBlocked = error => ['system-memory', 'asr-memory', 'turbo-memory'].includes(error?.code)
 
-export const recoveryGuide = '遇到内存保护时，按 recovery.next 继续原任务，无需用户重复提醒。用 audio_workbench_models 携带 recoveryId。先查 status，余量不足时从 candidates 中判断一个后续用不到的闲置模型，明确指定 release。每次只释放一个，重新检查后再 resume。没有合适对象、用户已叫停或次数已用尽就停止并说明。禁止改用云端、批量清空或绕过次数限制。'
+export const recoveryGuide = '遇到内存保护时，按 recovery.next 用 audio_workbench_models 携带最新 recoveryId。可继续时直接 retry。需释放时仅在确定一个候选闲置模型后续不用时，指定该 model 调用 retry，系统会复查余量后继续原任务。用户已叫停、没有合适对象或次数已用尽时停止并说明。禁止切换云端或批量释放。'
 
 // Match DSH's identified, immutable notice envelope. No user content, filename,
 // tool arguments or path ever goes into the inbox or a system prompt.
@@ -86,8 +86,8 @@ export function createRecovery(ctx, store, models) {
   function describe(e, state) {
     const recovery = plan(e, state)
     const hint = recovery.next === 'stop' ? '当前无法安全继续，请保留进度并说明原因。' :
-      recovery.next === 'resume' ? '可带 recoveryId 调用 resume 继续原任务。' :
-        '请判断哪个候选模型后续用不到，带 recoveryId 指定一个模型调用 release，再复查余量。'
+      recovery.next === 'resume' ? '携带 recoveryId 调用 retry 即可继续。' :
+        '如确定某个候选模型后续用不到，携带 recoveryId 和该 model 调用 retry。'
     return { summary: labels[e.job.kind] + '遇到内存保护。' + hint + ' 使用 audio_workbench_models 并携带最新 recoveryId。', details: JSON.stringify({ ...state, recovery }) }
   }
 
@@ -103,9 +103,11 @@ export function createRecovery(ctx, store, models) {
       if (blocked || closed || disposed || !memoryBlocked(error) || entry.generation !== generation(entry.session)) return
       blocked = true
       entry.marker = marker || prior?.marker
-      if (['v5turbo', ...localSynthesis].includes(entry.marker?.provider)) job.model = entry.marker.provider
-      if (extensionIds.includes(error.resource)) job.model = error.resource
-      if (error.resource === 'qwen3-large') job.model = 'qwen3-asr'
+      if (entry.marker?.provider) job.model = entry.marker.provider
+      if (!job.model?.startsWith('user-')) {
+        if (extensionIds.includes(error.resource)) job.model = error.resource
+        if (error.resource === 'qwen3-large') job.model = 'qwen3-asr'
+      }
       if (error.resource === 'gemma' || error.resource === 'e4b-qat') job.model = 'gemma'
       entry.requiredMiB = error.requiredMiB
       entry.probeFailed = error.probeFailed
@@ -133,7 +135,7 @@ export function createRecovery(ctx, store, models) {
   }
 
   async function attach(entry, result, signal) {
-    const response = describe(entry, await models('status', undefined, signal))
+    const response = describe(entry, await models('status', undefined, signal, { inventory: false }))
     if (!result) return response
     return { ...result, summary: response.summary,
       details: JSON.stringify({ ...JSON.parse(result.details), ...JSON.parse(response.details) }) }
@@ -158,12 +160,13 @@ export function createRecovery(ctx, store, models) {
     entry.busy = true
     try {
       entry.delivered = true
-      const state = await models('status', undefined, signal)
+      const state = await models('status', undefined, signal, { inventory: false })
       await check(entry, call, signal)
       const { next, candidates } = plan(entry, state)
       if (args.action === 'status') return describe(entry, state)
-      if (args.action === 'release') {
-        if (next !== 'release') return describe(entry, state)
+      const retry = args.action === 'retry'
+      if (args.action === 'release' || (retry && next === 'release')) {
+        if (next !== 'release' || (retry && !args.model)) return describe(entry, state)
         if (!candidates.includes(args.model)) throw new VoiceError('recovery-model', '只能选择当前任务不需要的单个闲置候选模型。')
         const result = await models('release', args.model, signal)
         entry.released.push(...result.released)
@@ -172,15 +175,16 @@ export function createRecovery(ctx, store, models) {
         for (const ms of [250, 650]) {
           if (!result.released.length || plan(entry, result).next === 'resume' || !live(entry)) break
           await delay(ms, undefined, { signal })
-          const current = await models('status', undefined, signal)
+          const current = await models('status', undefined, signal, { inventory: false })
           result.memory = current.memory
           result.models = current.models
         }
         await check(entry, call, signal)
-        return describe(entry, result)
+        if (!retry || plan(entry, result).next !== 'resume') return describe(entry, result)
+      } else {
+        if (!retry && args.action !== 'resume') throw new VoiceError('recovery-action', '请选择 retry、status、release 或 resume。')
+        if (next !== 'resume') return describe(entry, state)
       }
-      if (args.action !== 'resume') throw new VoiceError('recovery-action', '恢复请求仅支持 status、release 或 resume。')
-      if (next !== 'resume') return describe(entry, state)
       remove(entry)
       return await run(call, entry.job, signal, exec, entry)
     } finally { entry.busy = false }

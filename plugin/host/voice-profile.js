@@ -3,7 +3,7 @@
  */
 import path from 'node:path'
 import { readJsonFile, writeJsonAtomic } from './storage.js'
-import { managedAudio } from './model-catalog.js'
+import { customModelId, managedAudio } from './model-catalog.js'
 import { enginesFor } from './engine-registry.js'
 
 export class VoiceError extends Error {
@@ -71,7 +71,7 @@ function checkedProfile(value) {
   if (out.schemaVersion !== 1 || !Number.isSafeInteger(out.revision) || out.revision < 0
     || !['follow', ...conversationEngines].includes(out.conversationEngine)
     || !inputEngines.includes(out.inputEngine)
-    || !['off', 'local', ...managedAudio].includes(out.understanding)
+    || (!['off', 'local', ...managedAudio].includes(out.understanding) && !customModelId(out.understanding))
     || !Object.hasOwn(gemmaModels, out.gemmaVariant)
     || ![0, 1024, 1536, 2048, 3072, 4096, 6144, 8192].includes(out.gemmaVramMiB)
     || ![768, 1024, 1536, 2048, 3072, 4096].includes(out.gemmaReserveMiB)
@@ -115,6 +115,16 @@ export function createVoiceProfile(store, getOutput = () => undefined) {
     return { ...defaultProfile }
   }
 
+  async function resolve(current) {
+    const settings = effectiveVoice(current, getOutput())
+    if (customModelId(current.understanding)) {
+      const entry = await store.registry?.get(current.understanding, 'understanding')
+      // Keep connection details on the Host. Never substitute the old local service.
+      Object.defineProperty(settings, 'customAudio', { value: entry })
+    }
+    return settings
+  }
+
   function update(patch) {
     const save = writes.then(async () => {
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)
@@ -126,6 +136,10 @@ export function createVoiceProfile(store, getOutput = () => undefined) {
         throw new VoiceError('voice-profile-changed', '其他窗口已更改声音设置，请刷新后再保存。', 409)
       }
       const next = checkedProfile({ ...current, ...patch, revision: current.revision + 1 })
+      const settings = await resolve(next)
+      if (customModelId(patch.understanding) && !settings.customAudio) {
+        throw new VoiceError('model-unavailable', '所选原声服务已移除或配置无效。', 409)
+      }
       await writeJsonAtomic(file, next, { mode: 0o600 })
       if (current.localAsrPort !== next.localAsrPort || current.localAsrModel !== next.localAsrModel) {
         localAsr.abort(new VoiceError('local-asr-changed', '本机转写服务配置已更改，请重新开始。', 409))
@@ -137,7 +151,7 @@ export function createVoiceProfile(store, getOutput = () => undefined) {
           grants[type] = new AbortController()
         }
       }
-      return effectiveVoice(next, getOutput())
+      return settings
     })
     writes = save.catch(() => {})
     return save
@@ -149,7 +163,7 @@ export function createVoiceProfile(store, getOutput = () => undefined) {
     if (revision !== undefined && revision !== current.revision) {
       throw new VoiceError('voice-profile-changed', '声音设置已更改，请刷新后重试。', 409)
     }
-    return effectiveVoice(current, getOutput())
+    return resolve(current)
   }
 
   async function cloudSignal(type, signal) {

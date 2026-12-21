@@ -719,6 +719,126 @@ test('chat tools page the selected range and enforce library and revision checks
   }, exec), { code: 'transcript-changed' })
 })
 
+test('custom services are versioned, discovered without connecting and used by ID across tools and pages', async t => {
+  const { root, routes, tools } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const calls = []
+  let fail = true
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/v1/audio/transcriptions') {
+      const data = await new Response(req, { headers: req.headers }).formData()
+      calls.push([req.url, data.get('model'), data.get('file').size > 44])
+      return res.end(JSON.stringify({ text: '样例' }))
+    }
+    const data = await new Response(req).json()
+    calls.push([req.url, data.model, data.voice])
+    if (req.url === '/v1/audio/speech') {
+      if (fail) {
+        fail = false
+        return res.writeHead(503).end('private-response')
+      }
+      res.writeHead(200, { 'content-type': 'audio/wav' })
+      return res.end(canonicalWav())
+    }
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ summary: '样例', observations: [] }) } }] }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const port = server.address().port
+  const post = (name, body, query = '') => call(routes, name, { method: 'POST', body, query })
+  const registry = 'voice/registry'
+  const entry = (kind, model) => ({ kind, name: '测试 ' + model, runtime: 'http', model, port })
+  let state = await (await call(routes, registry)).json()
+  const put = (id, item, action = 'add', revision = state.revision) => post(registry, { action, id, item, revision })
+  for (const [id, item] of [
+    ['piper', entry('asr', 'test')], ['__proto__', entry('asr', 'test')], ['user-tts', entry('tts', 'test')],
+    ['user-shell', { kind: 'asr', runtime: 'command', command: process.execPath, name: 'test' }],
+    ['user-bad', { ...entry('asr', 'test'), baseUrl: 'https://example.invalid' }],
+    ['user-token', { ...entry('asr', 'test'), token: 'private' }],
+  ]) assert.equal((await put(id, item)).status, 400)
+  const first = state.revision
+  for (const [id, item] of [
+    ['user-small', entry('asr', 'tiny')], ['user-large', entry('asr', 'medium')],
+    ['user-speak', { ...entry('tts', 'speaker'), voices: ['one', 'two'] }],
+    ['user-listen', entry('understanding', 'audio')],
+  ]) {
+    const response = await put(id, item)
+    assert.equal(response.status, 200)
+    state = await response.json()
+  }
+  assert.equal((await put('user-large', null, 'remove', first)).status, 409)
+  assert.equal(state.items.length, 4)
+  const engines = await (await call(routes, 'voice/engines')).json()
+  assert.deepEqual(engines.asr.filter(x => x.custom).map(x => x.id), ['user-small', 'user-large'])
+  assert.equal(engines.tts.find(x => x.custom).id, 'user-speak')
+  const status = await (await call(routes, 'voice/models')).json()
+  assert.equal(status.choices.filter(row => row.custom && row.phase === 'external').length, 4)
+  assert.doesNotMatch(JSON.stringify([engines, status]), /127\.0\.0\.1|"port"|private-response/)
+  assert.equal((await post('voice/models', { action: 'prepare', model: 'user-small' })).status, 400)
+  await waitForTools(tools)
+  const invoke = async (tool, args) => JSON.parse((await tools.get('audio_workbench_' + tool).execute(args, toolExec())).details)
+  const voices = await invoke('voices', { provider: 'user-speak' })
+  assert.deepEqual(voices.voices.map(row => row.id), ['one', 'two'])
+  assert.equal(calls.length, 0)
+
+  const imported = await route(routes, 'recordings/import').fetch(new Request('http://local.test/recordings/import', {
+    method: 'POST', body: pcmToWav(new Int16Array(24000).fill(4000)),
+  }))
+  const { id } = await imported.json()
+  assert.equal((await invoke('transcribe', { recordingId: id, engine: 'user-small', wait: true })).status, 'done')
+  assert.deepEqual(calls[0], ['/v1/audio/transcriptions', 'tiny', true])
+  assert.equal((await post('transcribe', { id, engine: 'user-speak' })).status, 400)
+  assert.equal((await post('voice/profile', { revision: 0, understanding: 'user-listen' })).status, 200)
+  assert.equal((await put('user-listen', null, 'remove')).status, 409)
+  const analysis = await post('voice/understanding', { action: 'view', recordingId: id, startMs: 0, endMs: 1400, listen: true, revision: 1 })
+  assert.equal(analysis.status, 200)
+  assert.equal((await analysis.json()).understanding.provider, 'user-listen')
+  assert.equal(calls.at(-1)[1], 'audio')
+
+  const query = '?sessionId=session-test'
+  const synth = body => post('tts/synthesize', body, query)
+  const original = await (await synth({ text: '测试合成', provider: 'user-speak', voiceId: 'two' })).json()
+  const failed = await waitForHistory(routes, 'session-test', original.record.id, r => r.status === 'failed')
+  assert.equal(failed.retryable, true)
+  assert.doesNotMatch(failed.error, /private-response/)
+  const retry = { retryId: failed.id, text: '不应采用', provider: 'deepseek' }
+  assert.equal((await post('tts/synthesize', retry, '?sessionId=session-other')).status, 409)
+  const retried = await (await synth(retry)).json()
+  assert.equal(retried.record.text, failed.text)
+  assert.equal(retried.record.providerId, 'user-speak')
+  await waitForHistory(routes, 'session-test', retried.record.id, r => r.status === 'done')
+  assert.deepEqual(calls.at(-1), ['/v1/audio/speech', 'speaker', 'two'])
+  state = await (await put('user-large', entry('asr', 'new-model'), 'edit')).json()
+  assert.equal(state.items.find(row => row.id === 'user-large').model, 'new-model')
+  state = await (await put('user-small', undefined, 'remove')).json()
+  assert.equal((await post('transcribe', { id, engine: 'user-small' })).status, 400)
+  assert.equal(state.items.length, 3)
+})
+
+test('legacy model roots, command adapters and secrets survive editing a custom service', async t => {
+  const { root, routes, enginePath } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const bootstrap = path.join(root, 'bootstrap')
+  await fs.mkdir(bootstrap, { recursive: true })
+  const file = path.join(bootstrap, 'realvoice.json')
+  const command = { runtime: 'command', kind: 'tts', name: 'Command TTS', command: process.execPath, args: [enginePath] }
+  const config = { version: 1, root, memoryReserveMiB: 2048, models: { piper: { directory: 'saved' }, 'user-cmd': command } }
+  await fs.writeFile(file, JSON.stringify(config))
+  const saved = await (await call(routes, 'voice/registry')).json()
+  assert.equal(saved.items.length, 0)
+  const item = { runtime: 'http', name: '测试模型', kind: 'asr', port: 8080, model: 'test' }
+  const response = await call(routes, 'voice/registry', { method: 'POST', body: { action: 'add', id: 'user-asr', revision: saved.revision, item } })
+  assert.equal(response.status, 200)
+  const settings = await (await call(routes, 'tts', { query: '?provider=user-cmd' })).json()
+  assert.equal(settings.voices[0].id, 'narrator')
+  assert.doesNotMatch(JSON.stringify(settings), /fake-engine\.mjs|node\.exe|tts-engine\.json/)
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { ...config, models: { ...config.models, 'user-asr': item } })
+  const current = path.join(bootstrap, 'models-v1.json')
+  await fs.writeFile(current, '{invalid')
+  assert.equal((await call(routes, 'voice/registry', { method: 'POST', body: {} })).status, 400)
+  assert.equal(await fs.readFile(current, 'utf8'), '{invalid')
+})
+
 test('local-asr shares a loopback multipart service between dictation, tools, timed review and export', async t => {
   const { root, routes, tools, native } = await setup()
   t.after(() => fs.rm(root, { recursive: true, force: true }))

@@ -30,7 +30,7 @@ export function createAsrWorkers(start = spawn, resources, adapter = {}) {
     const env = localEnv(root, cudaReserveMiB)
     const cpuStartMiB = largeStartMiB(entry.memoryReserveMiB)
     if (resources && process.platform === 'win32') env.REALVOICE_CPU_START_MIB = String(cpuStartMiB)
-    const child = start(python, ['-I', '-B', '-X', 'utf8', '-u', adapter.script || script, id, device], {
+    const child = start(python, ['-I', '-B', '-X', 'utf8', '-u', adapter.script || script, entry.runtime || id, device], {
       shell: false, cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env,
     })
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
@@ -102,6 +102,7 @@ export function createAsrWorkers(start = spawn, resources, adapter = {}) {
   }
   return {
     run,
+    activeIds: () => [...workers.keys()],
     phase: id => claims.has(id) || workers.get(id)?.pending ? 'busy' : workers.get(id)?.loaded ? 'ready' : 'cold',
     loaded: id => Boolean(workers.get(id)?.loaded),
     device: id => workers.get(id)?.actualDevice,

@@ -114,7 +114,7 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
     modelDirSource: modelDir?.source || 'missing',
   })
 
-  const externalStatus = async (force = false, signal = undefined) => {
+  const externalStatus = async (force = false, signal = undefined, check = true) => {
     const loaded = await loadConfig()
     const modelDir = await loadModelDir()
     if (!loaded.config) {
@@ -123,6 +123,13 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
     const key = JSON.stringify(loaded.config)
     if (!force && cached.value && cached.key === key && Date.now() - cached.at < PROBE_TTL_MS) {
       return decorate(cached.value, loaded, modelDir)
+    }
+    if (!check) {
+      const status = baseStatus(loaded, loaded.config)
+      status.message = '已配置，选择引擎时检查。'
+      status.hint = null
+      status.engines = status.engines.map(row => ({ ...row, configured: true, unchecked: true, reason: status.message }))
+      return decorate(status, loaded, modelDir)
     }
     if (probing && !force) return probing
     const job = (async () => {
@@ -151,23 +158,26 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
     const { config: value } = await loadConfig()
     const records = await managed()
     const remote = value?.mode === 'http' && !localHttp(value)
-    return recognitionCatalog({ configured: !!value, remote }).map(row => {
+    const base = recognitionCatalog({ configured: !!value, remote }).map(row => {
       const current = records.find(item => item?.id === row.id)
       return current ? { ...row, uses: ['dictate', 'transcribe'], configured: true, remote: false, managed: true } : row
     })
+    return base.concat(await store.registry?.catalog('asr') || [])
   }
 
-  async function status(force = false, signal) {
-    const result = await funasrStatus(force, signal)
+  async function status(force = false, signal, options) {
+    const result = await funasrStatus(force, signal, options)
     if (!store.managed) return result
     const extra = await discoverModels(store, sherpaAsr)
-    return { ...result, engines: [...result.engines, ...extra] }
+    const custom = store.registry ? await store.registry.describe(await store.registry.list('asr')) : []
+    return { ...result, engines: [...result.engines, ...extra, ...custom.map(row => ({ ...row, loaded: store.managed.phase(row.id) === 'ready' }))] }
   }
 
-  async function funasrStatus(force, signal) {
+  async function funasrStatus(force, signal, { probe = true, selected } = {}) {
     const records = await managed()
-    if (!records.some(Boolean)) return externalStatus(force, signal)
-    const original = records.every(Boolean) ? baseStatus({ source: 'missing' }, null) : await externalStatus(force, signal)
+    const check = probe && (!selected || (ASR_ENGINES.some(row => row.id === selected) && !records.some(row => row?.id === selected)))
+    if (!records.some(Boolean)) return externalStatus(force, signal, check)
+    const original = records.every(Boolean) ? baseStatus({ source: 'missing' }, null) : await externalStatus(force, signal, check)
     const engines = ASR_ENGINES.map((row, index) => {
       const entry = records[index]
       if (!entry) return original.engines[index]
@@ -211,6 +221,14 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
   }
 
   const transcribe = async (request) => {
+    if (request.engine?.startsWith('user-')) {
+      const row = await store.registry?.get(request.engine, 'asr')
+      if (row?.runtime !== 'command') throw new AsrError('bad-engine', '所选命令转写模型不可用。', 409)
+      const config = normalizeConfig({ ...row, mode: 'command' }).value
+      config.args = row.args
+      const result = await startModel(store, 'command', request.signal, () => transcribeCommand(config, request, store), 'transcription')
+      return normalizeResult(result, request.engine)
+    }
     const entry = await managedEntry(request.engine)
     if (entry) {
       if (!request.audioPath || !fs.existsSync(request.audioPath)) throw new AsrError('asr-audio-missing', '找不到待转写的音频文件', 400)
@@ -374,9 +392,10 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
     return { ...storage, moved, from: source || null, to: target || null, complete: !incomplete }
   }
 
-  return { status, catalog, warmup, canWarmupLocally, release: workers.release, phase: workers.phase, loaded: workers.loaded,
+  return { status, catalog, warmup, canWarmupLocally, isManaged: async id => Boolean(await managedEntry(id)), release: workers.release, phase: workers.phase, loaded: workers.loaded,
     managedRecognizer: (id, signal, realtime) => store.managed.recognizer(id, signal, realtime),
-    localStatus: () => localAsrStatus(profile), localRecognizer: signal => localRecognizer(profile, signal),
+    custom: id => store.registry?.get(id, 'asr'),
+    localStatus: () => localAsrStatus(profile), localRecognizer: (signal, row) => localRecognizer(profile, signal, row),
     dispose: workers.dispose, transcribe, save, configFile, modelStorage, saveModelDir, migrateModels, modelDirFile }
 }
 

@@ -191,6 +191,36 @@ test('speech status lists the bundled provider, two configured FunASR engines an
   assert.match(body.asr.summary, /Route GPU/)
 })
 
+test('model metadata and lightweight ASR do not start a configured command, choosing FunASR probes it', async t => {
+  const { root, routes } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const marker = path.join(root, 'started')
+  await fs.writeFile(path.join(root, 'fake-asr-cli.cjs'), FAKE_ASR_CLI.replace("let raw = ''",
+    "fs.appendFileSync(" + JSON.stringify(marker) + ", '1'); let raw = ''"))
+  await call(routes, 'voice/engines')
+  await call(routes, 'asr', { query: '?probe=0' })
+  for (const engine of ['sensevoice', 'zipformer', 'local-asr']) {
+    const status = await (await call(routes, 'speech', { query: '?engine=' + engine })).json()
+    assert.equal(status.engines.find(item => item.id === 'paraformer').unchecked, true)
+  }
+  await assert.rejects(fs.stat(marker), { code: 'ENOENT' })
+  const selected = await (await call(routes, 'speech', { query: '?engine=nano' })).json()
+  assert.equal(selected.asr.available, true)
+  assert.equal(await fs.readFile(marker, 'utf8'), '1')
+})
+
+test('custom command ASR runs the registered bridge with the custom model ID', async t => {
+  const { root, dataRoot, routes } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const entry = { name: 'Test ASR', runtime: 'command', kind: 'asr', command: process.execPath, args: [path.join(root, 'fake-asr-cli.cjs')] }
+  await fs.writeFile(path.join(dataRoot, 'models-v1.json'), JSON.stringify({ version: 1, models: { 'user-file': entry } }))
+  const started = await call(routes, 'transcribe', { method: 'POST', body: { id: RECORDING_ID, engine: 'user-file' } })
+  assert.equal(started.status, 202)
+  const { transcript } = await waitForTranscript(routes, body => body.transcript?.status === 'done')
+  assert.equal(transcript.engineId, 'user-file')
+  assert.equal(transcript.segments.length, 2)
+})
+
 test('asr/check forces a fresh probe and asr/warmup rejects the bundled engine', async () => {
   const { routes } = await setup()
   const status = await call(routes, 'asr/check', { method: 'POST', query: '?sessionId=session-test', body: {} })
@@ -314,6 +344,13 @@ test('a command engine under memory pressure fails explicitly without changing e
   assert.match(transcript.error, /可用内存/)
   assert.equal(transcript.engineId, 'paraformer')
   assert.equal(transcript.segments.length, 0)
+  const retryId = (await response.json()).task.requestId
+  const submit = () => call(routes, 'transcribe', { method: 'POST', body: { id: RECORDING_ID, retryId, engine: 'sensevoice' } })
+  const retry = await submit()
+  assert.equal(retry.status, 202)
+  assert.equal((await retry.json()).task.engine, 'paraformer')
+  assert.equal((await submit()).status, 409)
+  await waitForTranscript(routes, body => body.task?.phase === 'failed')
 })
 
 test('an unknown engine id is rejected by the route before starting a task', async () => {

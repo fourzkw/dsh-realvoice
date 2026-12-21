@@ -30,6 +30,7 @@ import { TtsConfigError } from './tts-engine.js'
 import { ASR_ENGINES, AsrError, createAsrEngine, describeAsrStatus } from './asr-engine.js'
 import { createManagedModels } from './managed-models.js'
 import { extensions, sherpaAsr } from './model-catalog.js'
+import { createModelRegistry } from './model-registry.js'
 import { ASR_IDS, LOCAL_ASR } from './engine-registry.js'
 import { registerAudioWorkbenchTools } from './tools.js'
 import { AUDIO_ATTACHMENT_ID, attachmentError, audioAttachments, isCanonicalWav, withCanonicalAttachment } from './attachment-audio.js'
@@ -61,6 +62,7 @@ export function apply(ctx, config = {}) {
 export function registerWorkbench(ctx, config, probe) {
   const store = createStore(config)
   store.resources = createModelResources(store, probe)
+  store.registry = createModelRegistry(store)
   const tasks = new Map()
   const profile = createVoiceProfile(store, () => ctx.get?.('realVoiceIntegration')?.output?.())
   const speech = createOfficialSpeech(ctx, profile, store.resources)
@@ -70,7 +72,7 @@ export function registerWorkbench(ctx, config, probe) {
   const tts = createTtsService({ store, config, speech, profile, references })
   const asr = createAsrEngine({ store, config, profile })
   const models = modelControls({ store, media, tts, asr, profile })
-  const engines = createNativeEngines({ store, speech, tts, asr, profile, waitForProvider })
+  const engines = createNativeEngines({ store, speech, tts, asr, profile, models, waitForProvider })
   ctx.provide?.('realVoiceEngines', engines)
   ctx.effect(() => () => {
     engines.warmups.dispose()
@@ -133,7 +135,7 @@ export function registerWorkbench(ctx, config, probe) {
       route('/api/audio-workbench/speech/prepare', ['POST'], 'buffered', rooted(prepareSpeechRoute, speech))
       route('/api/audio-workbench/asr', ['GET'], 'buffered', (request) => asrStatusRoute(ctx, asr, request))
       route('/api/audio-workbench/asr/check', ['POST'], 'buffered', (request) => asrStatusRoute(ctx, asr, request, true))
-      route('/api/audio-workbench/asr/warmup', ['POST'], 'buffered', (request) => asrWarmupRoute(ctx, asr, request))
+      route('/api/audio-workbench/asr/warmup', ['POST'], 'buffered', (request) => asrWarmupRoute(ctx, asr, models, request))
       route('/api/audio-workbench/asr/config', ['POST'], 'buffered', (request) => asrConfigRoute(ctx, asr, request))
       route('/api/audio-workbench/asr/models', ['GET', 'POST'], 'buffered', (request) => asrModelsRoute(ctx, asr, tasks, request))
       route('/api/audio-workbench/session-audio', ['GET'], 'buffered', (request) => sessionAudioRoute(ctx, store, request))
@@ -347,6 +349,14 @@ async function transcribeRoute(ctx, dataRoot, tasks, asr, speech, request) {
     const body = await readJson(request)
     const id = String(body?.id || '')
     if (!RECORDING_RE.test(id)) return json({ error: 'bad-recording-id' }, 400)
+    if (body.retryId !== undefined) {
+      const task = tasks.get(transcriptionKey(dataRoot, id))
+      if (!task || task.phase !== 'failed' || task.requestId !== body.retryId || task.engine === 'deepseek') {
+        throw new VoiceError('recovery-stale', '原转写任务已变更，请刷新并重新选择。', 409)
+      }
+      return json(await requestTranscription(speech, dataRoot, tasks, asr, id,
+        { engine: task.engine, language: task.language }, { requestId: task.requestId }), 202)
+    }
     return json(await requestTranscription(speech, dataRoot, tasks, asr, id, body), 202)
   } catch (error) {
     if (error instanceof AsrError || error instanceof VoiceError) return json({ error: error.code, message: error.message }, error.status)
@@ -357,20 +367,23 @@ async function transcribeRoute(ctx, dataRoot, tasks, asr, speech, request) {
 
 async function requestTranscription(speech, dataRoot, tasks, asr, id, options, recovery) {
   const language = languageOf(options?.language)
-  const engine = engineOf(options?.engine)
+  const custom = await asr.custom(options?.engine)
+  const engine = custom?.id || engineOf(options?.engine)
   if (!engine) throw new AsrError('bad-engine', '未知转写引擎。', 400)
   const meta = await readMeta(dataRoot, id)
   if (!meta) throw new AsrError('not-found', '当前录音库中没有找到这条录音。', 404)
   options?.signal?.throwIfAborted()
-  if (engine === 'sensevoice' || engine === 'deepseek' || engine === LOCAL_ASR.id || sherpaAsr.includes(engine)) {
+  const managed = custom?.managed || sherpaAsr.includes(engine)
+  const local = engine === LOCAL_ASR.id || custom?.runtime === 'http'
+  if (engine === 'sensevoice' || engine === 'deepseek' || local || managed) {
     const controller = new AbortController()
-    const recognizer = sherpaAsr.includes(engine) ? await asr.managedRecognizer(engine, controller.signal)
-      : engine === LOCAL_ASR.id ? await asr.localRecognizer(controller.signal)
+    const recognizer = managed ? await asr.managedRecognizer(engine, controller.signal)
+      : local ? await asr.localRecognizer(controller.signal, custom)
       : await speech.recognition(engine, controller.signal)
     options?.signal?.throwIfAborted()
-    return startTranscription(dataRoot, tasks, meta, engine === 'deepseek' || sherpaAsr.includes(engine) ? 'auto' : language, recognizer, controller, recovery)
+    return startTranscription(dataRoot, tasks, meta, engine === 'deepseek' || managed ? 'auto' : language, recognizer, controller, recovery)
   }
-  return startExternalTranscription(asr, dataRoot, tasks, meta, { engine, language }, recovery)
+  return startExternalTranscription(asr, dataRoot, tasks, meta, { engine, language, name: custom?.name }, recovery)
 }
 
 async function cancelTranscribeRoute(ctx, dataRoot, tasks, request) {
@@ -503,7 +516,8 @@ async function speechRoute(ctx, dataRoot, tasks, asr, speech, request) {
   try {
     const snapshot = speech.snapshot()
     const providerId = pickProviderId(snapshot)
-    const [external, local, cloud] = await Promise.all([asr.status(false), asr.localStatus(), speech.recognitionStatus()])
+    const selected = new URL(request.url).searchParams.get('engine')
+    const [external, local, cloud] = await Promise.all([asr.status(false, request.signal, { selected }), asr.localStatus(), speech.recognitionStatus()])
     const providers = snapshot
       ? snapshot.providers.map((provider) => ({
         id: provider.id,
@@ -556,7 +570,7 @@ async function speechRoute(ctx, dataRoot, tasks, asr, speech, request) {
 
 async function asrStatusRoute(ctx, asr, request, force = false) {
   try {
-    const status = await asr.status(force)
+    const status = await asr.status(force, request.signal, { probe: force || new URL(request.url).searchParams.get('probe') !== '0' })
     return json({ ok: true, ...status })
   } catch (error) {
     console.error('[audio-workbench] asr status failed', error)
@@ -564,12 +578,14 @@ async function asrStatusRoute(ctx, asr, request, force = false) {
   }
 }
 
-async function asrWarmupRoute(ctx, asr, request) {
+async function asrWarmupRoute(ctx, asr, models, request) {
   try {
     const body = await readJson(request).catch(() => ({}))
     const engine = engineOf(body?.engine)
     if (!engine || engine === 'sensevoice') return json({ error: 'bad-engine' }, 400)
-    const result = await asr.warmup(engine, { signal: request.signal })
+    const result = sherpaAsr.includes(engine) || await asr.isManaged(engine)
+      ? await models('prepare', engine, request.signal)
+      : await asr.warmup(engine, { signal: request.signal })
     return json({ ok: true, ...result })
   } catch (error) {
     if (error instanceof AsrError || error instanceof VoiceError) return json({ error: error.code, message: error.message }, error.status)
@@ -776,7 +792,7 @@ function startTranscription(dataRoot, tasks, meta, language, recognizer, control
   }
   if (existing) tasks.delete(key)
   const { engine, name, providerId, service, signal } = recognizer
-  const task = { key, requestId: randomUUID(), kind: 'transcribe', engine, dataRoot, recordingId: meta.id, controller, phase: 'preparing', progress: 0, startedAt: Date.now() }
+  const task = { key, requestId: randomUUID(), kind: 'transcribe', engine, language, dataRoot, recordingId: meta.id, controller, phase: 'preparing', progress: 0, startedAt: Date.now() }
   tasks.set(key, task)
   void withRecordingLock(dataRoot, meta.id, async () => {
     let transcript, file
@@ -857,7 +873,7 @@ function startTranscription(dataRoot, tasks, meta, language, recognizer, control
       }
       task.phase = cancelled ? 'cancelled' : 'failed'
       task.error = detail
-      if (!cancelled && engine !== 'deepseek') recovery?.report(error, { requestId: task.requestId })
+      if (!cancelled && engine !== 'deepseek') recovery?.report?.(error, { requestId: task.requestId })
     } finally { await file?.close() }
   })
   return { status: 'running', task: publicTask(task) }
@@ -907,7 +923,7 @@ function startExternalTranscription(asr, dataRoot, tasks, meta, options = {}, re
   const language = options.language || 'auto'
   const controller = new AbortController()
   const task = {
-    key, requestId: randomUUID(), kind: 'transcribe', dataRoot, engine, recordingId: meta.id, controller,
+    key, requestId: randomUUID(), kind: 'transcribe', dataRoot, engine, language, recordingId: meta.id, controller,
     phase: 'preparing', progress: 0, startedAt: Date.now(),
   }
   tasks.set(key, task)
@@ -920,7 +936,7 @@ function startExternalTranscription(asr, dataRoot, tasks, meta, options = {}, re
       const stat = await fs.stat(audioPath).catch(() => undefined)
       if (!stat || !stat.isFile()) throw new AsrError('asr-audio-missing', '找不到录音文件', 404)
       transcript = await beginTranscript(dataRoot, meta.id, {
-        providerId: 'asr:' + engine, engineId: engine, engine: engineLabel(engine), language,
+        providerId: 'asr:' + engine, engineId: engine, engine: options.name || engineLabel(engine), language,
       })
       await patchTranscription(dataRoot, meta.id, {
         status: 'running',
@@ -998,7 +1014,7 @@ function startExternalTranscription(asr, dataRoot, tasks, meta, options = {}, re
       }
       task.phase = cancelled ? 'cancelled' : 'failed'
       task.error = message
-      if (!cancelled) recovery?.report(error, { requestId: task.requestId })
+      if (!cancelled) recovery?.report?.(error, { requestId: task.requestId })
     }
   })
   return { status: 'running', task: publicTask(task) }
@@ -1182,6 +1198,7 @@ function publicTask(task) {
     kind: task.kind,
     requestId: task.requestId,
     engine: task.engine || null,
+    language: task.language || 'auto',
     phase: task.phase,
     progress: Math.max(0, Math.min(1, task.progress || 0)),
     error: task.error,

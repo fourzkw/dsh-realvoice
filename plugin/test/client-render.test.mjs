@@ -30,28 +30,44 @@ function createReact(overrideState) {
   }
 }
 
-async function loadPanel(overrideState = (initial) => initial, rootOnly = false) {
+async function loadPanel(overrideState = (initial) => initial, rootOnly = false, options = {}) {
   const storage = new Map()
   const windowObject = {
     sessionStorage: {
       getItem(key) { return storage.has(key) ? storage.get(key) : null },
       setItem(key, value) { storage.set(key, value) },
     },
-    devicePixelRatio: 1,
+    devicePixelRatio: 1, addEventListener() {}, removeEventListener() {},
   }
+  const modules = new Map()
   let exported
   windowObject.__ModuleLoader__ = {
-    load({ factory }) {
-      exported = factory((name) => {
-        if (name === 'react') return createReact(overrideState)
+    load({ id, chunk, factory }) {
+      assert.equal(id, 'dsh-realvoice')
+      if (chunk) return modules.set(chunk, factory())
+      const require = name => {
+        if (name === 'react') return { ...createReact(overrideState), ...options.react }
         throw new Error(`unexpected require: ${name}`)
-      })
+      }
+      require.async = async spec => {
+        assert.match(spec, /^\.\/client\.[a-z]+\.js$/)
+        const name = spec.slice(2)
+        if (!modules.has(name)) {
+          options.download?.(name)
+          const file = path.join(here, '..', 'client', name)
+          vm.runInNewContext(await readFile(file, 'utf8'), sandbox, { filename: file })
+        }
+        return modules.get(name)
+      }
+      exported = factory(require)
     },
   }
   const sandbox = {
     window: windowObject,
+    document: { addEventListener() {}, removeEventListener() {} },
     console,
-    fetch: async () => { throw new Error('fetch should not run during render') },
+    fetch: options.fetch || (async () => { throw new Error('fetch should not run during render') }),
+    AbortController, AbortSignal,
     setTimeout,
     clearTimeout,
     setInterval,
@@ -73,7 +89,7 @@ async function loadPanel(overrideState = (initial) => initial, rootOnly = false)
     Map,
     Set,
   }
-  vm.runInNewContext(source, sandbox, { filename: 'client/index.js' })
+  vm.runInNewContext(source.replace("inject: ['slots',", "sections, loadSection, inject: ['slots',"), sandbox, { filename: 'client/index.js' })
   assert.ok(exported, 'client module is registered')
   let main, navigation, sidebar, tabTitle
   let Panel
@@ -104,8 +120,9 @@ async function loadPanel(overrideState = (initial) => initial, rootOnly = false)
     delete ctx.uiConversation
   }
   exported.apply(ctx)
+  if (options.preload !== false) await Promise.all(Object.keys(exported.sections).map(exported.loadSection))
   assert.equal(typeof Panel, rootOnly ? 'undefined' : 'function')
-  return { Panel, main, navigation, sidebar, tabTitle, storage, turnArtifacts, artifactEvents }
+  return { Panel, main, navigation, sidebar, tabTitle, storage, turnArtifacts, artifactEvents, loadSection: exported.loadSection }
 }
 
 function renderTree(node, depth = 0) {
@@ -163,6 +180,64 @@ function findComponent(node, name, found = [], depth = 0) {
   for (const child of node.children || []) findComponent(child, name, found, depth + 1)
   return found
 }
+
+test('opening the workbench loads only the selected DSH page, then reuses the module', async () => {
+  const downloads = []
+  const { loadSection } = await loadPanel(undefined, false, { preload: false, download: file => downloads.push(file) })
+  assert.deepEqual(downloads, [])
+  await loadSection('workbench')
+  await loadSection('tts')
+  await loadSection('tts')
+  assert.deepEqual(downloads, ['client.workbench.js', 'client.tts.js'])
+})
+
+test('a synthesis or storage page never starts a speech probe or a library scan in its effects', async () => {
+  for (const page of ['settings', 'tts']) {
+    const effects = [], requests = []
+    const { Panel, storage } = await loadPanel(undefined, false, {
+      react: { useEffect(fn) { effects.push(fn) } },
+      fetch: async url => {
+        requests.push(url.split('/api/audio-workbench/')[1])
+        return Response.json(url.endsWith('/voice/engines') ? registry : {})
+      },
+    })
+    storage.set('dsh-realvoice:workbench:sidebar', JSON.stringify({ page, selectedId: 'old-recording' }))
+    renderTree(Panel({ sessionId: 'session-test' }))
+    const cleanup = effects.map(fn => fn()).filter(Boolean)
+    await new Promise(resolve => setImmediate(resolve))
+    for (const dispose of cleanup.reverse()) dispose()
+    assert.deepEqual(requests.sort(), page === 'tts' ? ['tts/history', 'voice/engines'] : ['settings'])
+  }
+})
+
+test('switching engines takes synthesis defaults only from the current catalog', async () => {
+  const chosen = new Map()
+  let slot = 0
+  let catalog = { ...registry, provider: 'v5turbo', readingPreset: { id: 'qing', speed: 1.2 },
+    engine: { models: ['turbo'], speeds: [1, 1.2] }, voices: [{ id: 'qing' }] }
+  const { Panel, storage } = await loadPanel(undefined, false, {
+    react: { useState(initial) {
+      const key = slot++
+      const value = typeof initial === 'function' ? initial() : initial
+      return [chosen.has(key) ? chosen.get(key) : value === null ? catalog : value, next => chosen.set(key, next)]
+    } },
+  })
+  storage.set('dsh-realvoice:workbench:sidebar', JSON.stringify({ page: 'tts' }))
+  function render() {
+    slot = 0
+    return findComponent(Panel({ sessionId: 'session-test' }), 'TtsPage')[0].props
+  }
+  const turbo = render()
+  assert.equal(turbo.voiceId, 'qing')
+  assert.equal(turbo.speed, 1.2)
+  turbo.onCreator('piper')
+  assert.equal(render().voiceId, '', 'previous response must not set a voice while Piper loads')
+  catalog = { ...registry, provider: 'piper', engine: { models: ['piper'], speeds: [1] }, voices: [{ id: 'xiaoya' }] }
+  const piper = render()
+  assert.deepEqual([piper.modelId, piper.voiceId, piper.speed], ['piper', 'xiaoya', 1])
+  piper.setVoiceId('removed-voice')
+  assert.equal(render().voiceId, 'removed-voice', 'an invalid explicit selection must be reselected by the user')
+})
 
 test('the right sidebar guide and the open tab both show the RealVoice waveform', async () => {
   const { sidebar, tabTitle } = await loadPanel()
@@ -535,13 +610,20 @@ test('workspace pages render populated data', async () => {
   renderTree(storageTree)
   const storageText = collectText(storageTree).join(' ')
   assert.match(storageText, /工作台资料库/)
-  assert.match(storageText, /模型目录/)
+  assert.match(storageText, /前往模型管理调整模型目录/)
   assert.doesNotMatch(storageText, /旧位置|旧工作区|迁入|检查目录|选择旧目录/)
-  assert.match(storageText, /ModelScope/)
-  assert.match(storageText, /1\.0 GB|1024\.0 MB/)
-  assert.match(storageText, /默认缓存目录还有模型/)
-  assert.match(storageText, /迁移到当前目录/)
-  assert.match(storageText, /保存时迁移 ModelScope 和 Hugging Face 缓存/)
+  assert.doesNotMatch(storageText, /ModelScope/)
+  storage.set('dsh-realvoice:workbench', JSON.stringify({ page: 'models' }))
+  const models = findComponent(Panel({ sessionId: 'session-test' }), 'EngineManagement')[0]
+  const asrStorage = models.type({ ...models.props, registry, target: { tab: 'asr', storage: true },
+    storageProps: { storage: modelStorage, busy: '', canPick: true } })
+  const modelText = collectText(asrStorage).join(' ')
+  assert.match(modelText, /添加本机服务/)
+  assert.match(modelText, /ModelScope/)
+  assert.match(modelText, /1\.0 GB|1024\.0 MB/)
+  assert.match(modelText, /默认缓存目录还有模型/)
+  assert.match(modelText, /迁移到当前目录/)
+  assert.match(modelText, /保存时迁移 ModelScope 和 Hugging Face 缓存/)
 
   storage.set('dsh-realvoice:workbench', JSON.stringify({ page: 'models' }))
   const manager = findComponent(Panel({ sessionId: 'session-test' }), 'EngineManagement')[0]
@@ -611,7 +693,8 @@ test('saved review tabs open directly to transcription with workspace navigation
     seeded = false
     storage.set('dsh-realvoice:workbench', JSON.stringify({ page: 'review', selectedId: recording.id, view }))
     const wrapper = Panel({ sessionId: 'session-test' })
-    const tree = wrapper.type(wrapper.props)
+    const workspace = wrapper.type(wrapper.props)
+    const tree = workspace.type(workspace.props)
     const text = collectText(tree).join(' ')
     assert.equal(findComponent(tree, 'Player').length, 1)
     assert.equal(findComponent(tree, 'TranscriptPane').length, 1)

@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
 import { extensionRuntime, isFile } from './local-runtime.js'
-import { extensionIds, extensions } from './model-catalog.js'
+import { customModelId, extensionIds, extensions, namedRuntimes } from './model-catalog.js'
 import { VoiceError } from './voice-profile.js'
 
 const directory = async file => !!file && fs.stat(file).then(s => s.isDirectory(), () => false)
@@ -17,14 +17,19 @@ const incomplete = '缺少模型、配套文件或运行环境，请按配置提
 // Only paths resolved from the Host's allowlisted section can enter a worker.
 // Public discovery returns an explicit projection, never this launch record.
 export async function resolveModel(store, id, runtime) {
-  if (!extensionIds.includes(id)) throw new VoiceError('model-id', '未知本机模型。')
   if (runtime === undefined) runtime = await extensionRuntime(store)
   const config = runtime?.config.models?.[id]
-  const missing = { id, configured: !!config, available: false, reason: config ? incomplete : '尚未配置此模型。' }
+  const base = extensionIds.includes(id) ? id : config?.runtime
+  if (!extensionIds.includes(id) && !(customModelId(id)
+      && namedRuntimes.includes(base) && extensions[base].kind === config.kind)) {
+    throw new VoiceError('model-id', '未知本机模型。')
+  }
+  const missing = { id, ...(id !== base ? { runtime: base } : {}), configured: !!config, available: false, reason: config ? incomplete : '尚未配置此模型。' }
   if (!config || typeof config !== 'object') return missing
   const { root, locate } = runtime
-  const ready = { id, root, configured: true, available: true, budget: id }
-  if (extensions[id].kind === 'understanding') {
+  const ready = { id, root, runtime: base, configured: true, available: true, budget: base,
+    name: id === base ? extensions[base].name : config.name }
+  if (extensions[base].kind === 'understanding') {
     const [server, model, projector] = [config.server, config.model, config.projector].map(locate)
     if (!(await Promise.all([server, model, projector].map(isFile))).every(Boolean)) return missing
     return { ...ready, server, model, projector, device: 'auto' }
@@ -33,7 +38,7 @@ export async function resolveModel(store, id, runtime) {
   const dir = locate(config.directory)
   if (!await isFile(python) || !await directory(dir)) return missing
   const options = { directory: dir, threads: Number.isInteger(config.threads) ? Math.max(1, Math.min(8, config.threads)) : 2 }
-  const files = (fields[id] || []).map(name => path.join(dir, name))
+  const files = (fields[base] || []).map(name => path.join(dir, name))
   const device = config.device ?? (id === 'indextts' ? 'cuda' : 'cpu')
   if (id === 'indextts') {
     if (!['cuda', 'cpu'].includes(device)) return missing
@@ -43,7 +48,7 @@ export async function resolveModel(store, id, runtime) {
     ready.cudaReserveMiB = runtime.config.cudaReserveMiB ?? 1024
     if (!Number.isInteger(ready.cudaReserveMiB) || ready.cudaReserveMiB < 512 || ready.cudaReserveMiB > 65536) return missing
   } else if (device !== 'cpu') return missing
-  if (id === 'piper') {
+  if (base === 'piper') {
     const filename = config.model || 'model.onnx'
     if (typeof filename !== 'string' || !/^[a-zA-Z0-9_.-]+\.onnx$/.test(filename)) return missing
     options.model = path.join(dir, filename)
@@ -57,14 +62,14 @@ export async function resolveModel(store, id, runtime) {
       language: /^[a-z]{2,3}$/.test(config.language) ? config.language : 'zh' }
   }
   if (!(await Promise.all(files.map(isFile))).every(Boolean)) return missing
-  if (id === 'qwen3-asr' && !['0.6b', '1.7b'].includes(config.variant ?? '0.6b')) return missing
-  if (id === 'qwen3-asr' && config.variant === '1.7b') ready.budget = 'qwen3-large'
-  return { ...ready, python, options, device, signature: JSON.stringify(options) }
+  if (base === 'qwen3-asr' && !['0.6b', '1.7b'].includes(config.variant ?? '0.6b')) return missing
+  if (base === 'qwen3-asr' && config.variant === '1.7b') ready.budget = 'qwen3-large'
+  return { ...ready, python, options, device, signature: JSON.stringify([base, options]) }
 }
 
 export async function requireModel(store, id) {
   const entry = await resolveModel(store, id)
-  if (!entry.available) throw new VoiceError('model-unavailable', extensions[id].name + ' · ' + entry.reason, 409)
+  if (!entry.available) throw new VoiceError('model-unavailable', (extensions[id]?.name || id) + ' · ' + entry.reason, 409)
   return entry
 }
 
