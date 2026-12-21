@@ -1,6 +1,15 @@
 # RealVoice · 真声
 
-更新于 2026-12-20。`dsh-realvoice@0.27.0` 面向 Windows x64、DeepSeek Harness `0.3.0-rc.4`。详见[使用说明](./plugin/docs/DETAIL.zh.md)、[实施计划](./REALVOICE-PLAN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)。
+更新于 2026-12-21。`dsh-realvoice@0.28.0` 面向 Windows x64、DeepSeek Harness `0.3.0-rc.4`。详见[使用说明](./plugin/docs/DETAIL.zh.md)、[实施计划](./REALVOICE-PLAN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)。
+
+## 0.28.0 扩展模型与多推理框架
+
+模型管理、会话工具和任务入口共用 Host 目录、资源队列与每个模型的加载状态。保留原有引擎及用户选择。新增的模型配置保存在 bootstrap 下的 `models-v1.json`，使用 `version: 1`、绝对根目录和按模型 ID 划分的相对路径。未建立此文件时兼容 `realvoice.json` 的 `models` 区段。配置内容和安装步骤见[本机模型手册](./plugin/docs/model-runtimes.md)。
+
+- Zipformer、Qwen3-ASR、Piper 共用 sherpa-onnx 环境，各有独立进程。识别沿用录音分段、时间戳、版本与校对规则，也可用于本机听写和语音对话输入。
+- Piper 和 IndexTTS 2.5 接入合成任务及历史。IndexTTS 使用独立的 PyTorch 环境和按引擎授权的参考音色。原生朗读与实时对话输出沿用已有设置。
+- MiDashengLM 与 LFM3-Audio-2B 使用各自的 llama.cpp 服务端与匹配的音频投影，在回环地址运行。用户选用后才可预热和处理原声。
+- 只查询目录和硬件不会启动模型。根据物理可用内存、提交余量、预留、显存、线程数和文件就绪情况分组推荐，不自动改选。按需预热、复用与释放，共用冷启动队列。加载或推理失败时保留错误，不隐式切换到其他模型。
 
 ## 0.26.0 页面架构
 

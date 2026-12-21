@@ -1,5 +1,15 @@
 # RealVoice · 真声验收记录
 
+## 0.28.0 扩展模型与多推理框架
+
+2026-12-21，Windows x64，DSH `0.3.0-rc.4` 独立 Web profile，Node 22.19.0，Python 3.10。从本地 tgz 升级至 `dsh-realvoice@0.28.0`。SHA-256 为 `a171489bc3395dd36f74cbd2becef06ee16ad7c1356ec57956d1f4369f5cd027`。打包清单中的 79 个文件与实际安装目录逐项一致。
+
+- 在 `plugin/` 运行 `node --test --test-concurrency=1 test/*.test.mjs`，253 项通过，无跳过。模拟引擎的路由测试注入可重复的内存读数，保留真实的准入判断。额外测试覆盖系统余量不足、显存不足、授权隔离、加载与复用、取消及独立释放。
+- 使用[安装脚本](./plugin/skills/realvoice-setup/scripts/models.mjs)在新目录用已校验的发行包准备 Zipformer Small CTC 中文 INT8 和 Piper 小雅 medium，共用 sherpa-onnx 2.0.4、NumPy 2.2.6，按模型合并并复查配置。测试进程设 `REALVOICE_MEMORY_RESERVE_MIB=1024`，使用实际系统读数。日常配置未变。
+- 从安装包启动 Host 和 Chromium。工作台与侧栏显示六个模型，首次进入均未载入。选择 Piper 生成 22.05 kHz 单声道音频，时长 5375 ms。用两段合成样音和停顿导入，Zipformer 识别出两段并命中预期关键词。点击第二段，实测播放位置约 6758 ms。保留原文，校对后 SRT、Markdown、TXT 均包含改文。释放后进程退出，重启后校对仍在，未自动加载。停用后 Host 路由返回 404，入口消失，重新启用后恢复。
+- 以各三次短样本推理观测 Windows 子进程，汇总解释器、启动器和控制台进程各自的峰值。限制额外 BLAS 线程池前后，Zipformer 峰值提交量约 852 → 113 MiB，Piper 约 1004 → 265 MiB。优化后峰值工作集分别约 141 和 236 MiB。短样本结果仅适用于此次测试，不能代替长音频或其他平台的容量评估。
+- Qwen3-ASR 核对了已安装推理库的接口。IndexTTS 2.5 验证了音色授权与调用协议。MiDashengLM 和 LFM3-Audio-2B 使用模拟服务检查模型与投影配对、请求格式和释放。四款模型的真实权重、GPU 加速、原生麦克风与非 Windows 平台仍待实测。
+
 ## 0.27.0 低内存设备与本机转写服务
 
 2026-12-20，Windows x64，DSH `0.3.0-rc.4` 独立 Web 配置，Node `22.19.0`，Python 3.10。从 `plugin/` 打包并安装 [dsh-realvoice@0.27.0](https://www.npmjs.com/package/dsh-realvoice/v/0.27.0)。包内 73 个文件与源码、独立安装目录逐一比对一致。SHA-256 为 `511d349e807eb5904acc63378198d5191791d75ebff41e0e9235c7b14c7a5627`。

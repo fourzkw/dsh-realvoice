@@ -4,6 +4,7 @@ import path from 'node:path'
 import { parseCanonicalWav, SAMPLE_RATE } from './speech.js'
 import { VoiceError } from './voice-profile.js'
 import { pickProviderId } from './official-speech.js'
+import { sherpaAsr } from './model-catalog.js'
 import { LOCAL_ASR } from './engine-registry.js'
 import { createModelWarmups, localWarmups } from './model-warmup.js'
 
@@ -18,6 +19,8 @@ export function createNativeEngines({ store, tts, asr, speech, profile, waitForP
       }
     } else if (engine === 'sensevoice') {
       if (!pickProviderId(speech.snapshot())) throw new VoiceError('speech-unavailable', '未加载本地 SenseVoice。', 409)
+    } else if (sherpaAsr.includes(engine)) {
+      await asr.managedRecognizer(engine)
     } else if (engine === LOCAL_ASR.id) {
       await asr.localRecognizer()
     } else {
@@ -40,8 +43,8 @@ export function createNativeEngines({ store, tts, asr, speech, profile, waitForP
       return reader.transcribe(audio, language)
     }
     const start = performance.now()
-    if (engine === LOCAL_ASR.id) {
-      const reader = await asr.localRecognizer(signal)
+    if (engine === LOCAL_ASR.id || sherpaAsr.includes(engine)) {
+      const reader = engine === LOCAL_ASR.id ? await asr.localRecognizer(signal) : await asr.managedRecognizer(engine, signal, true)
       const { text } = await reader.transcribe(audio, language)
       return { text, audioSeconds: samples.length / SAMPLE_RATE, inferenceSeconds: (performance.now() - start) / 1000 }
     }

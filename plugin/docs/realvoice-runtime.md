@@ -1,5 +1,7 @@
 # RealVoice 本机运行环境
 
+[扩展模型安装与核验](./model-runtimes.md)覆盖 Zipformer、Qwen3-ASR、Piper、IndexTTS 2.5、MiDashengLM 和 LFM3-Audio-2B。六个模型共用下方的预热、释放及任务恢复入口。
+
 ## AI 独立预热和任务恢复
 
 可以直接告诉 AI “预热本机 Gemma”或“先加载 Nano”。`audio_workbench_models` 接受 `{"action":"prepare","model":"gemma"}`，也支持 `v5turbo`、`paraformer` 和 `nano`。预热遵守原有预算，不需要录音、合成文本或真实分析任务。已加载的模型直接复用。Gemma 使用当前启用的本机版本。托管转写模型缺失时会提示配置，不会转发到外部服务。V5 Turbo 沿用本机预热设置。

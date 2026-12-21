@@ -28,6 +28,8 @@ import { registerVoiceRoutes } from './voice-routes.js'
 import { createReferenceVoices } from './reference-voice.js'
 import { TtsConfigError } from './tts-engine.js'
 import { ASR_ENGINES, AsrError, createAsrEngine, describeAsrStatus } from './asr-engine.js'
+import { createManagedModels } from './managed-models.js'
+import { extensions, sherpaAsr } from './model-catalog.js'
 import { ASR_IDS, LOCAL_ASR } from './engine-registry.js'
 import { registerAudioWorkbenchTools } from './tools.js'
 import { AUDIO_ATTACHMENT_ID, attachmentError, audioAttachments, isCanonicalWav, withCanonicalAttachment } from './attachment-audio.js'
@@ -51,12 +53,19 @@ export const IMPORT_LIMITS = Object.freeze({
 })
 
 export function apply(ctx, config = {}) {
+  return registerWorkbench(ctx, config)
+}
+
+// The plugin entry always uses the system probe. Tests with simulated engines
+// can supply readings without changing the Host configuration or memory policy.
+export function registerWorkbench(ctx, config, probe) {
   const store = createStore(config)
-  store.resources = createModelResources(store)
+  store.resources = createModelResources(store, probe)
   const tasks = new Map()
   const profile = createVoiceProfile(store, () => ctx.get?.('realVoiceIntegration')?.output?.())
   const speech = createOfficialSpeech(ctx, profile, store.resources)
   const references = createReferenceVoices(store)
+  store.managed = createManagedModels(store, references)
   const media = createMediaService(ctx, { store, speech, profile, waitForProvider, config, limits: IMPORT_LIMITS })
   const tts = createTtsService({ store, config, speech, profile, references })
   const asr = createAsrEngine({ store, config, profile })
@@ -69,6 +78,7 @@ export function apply(ctx, config = {}) {
     for (const task of tasks.values()) task.controller?.abort()
     media.dispose()
     tts.dispose()
+    store.managed.dispose()
     references.dispose()
     asr.dispose()
   }, 'audio-workbench.jobs')
@@ -352,12 +362,13 @@ async function requestTranscription(speech, dataRoot, tasks, asr, id, options, r
   const meta = await readMeta(dataRoot, id)
   if (!meta) throw new AsrError('not-found', '当前录音库中没有找到这条录音。', 404)
   options?.signal?.throwIfAborted()
-  if (engine === 'sensevoice' || engine === 'deepseek' || engine === LOCAL_ASR.id) {
+  if (engine === 'sensevoice' || engine === 'deepseek' || engine === LOCAL_ASR.id || sherpaAsr.includes(engine)) {
     const controller = new AbortController()
-    const recognizer = engine === LOCAL_ASR.id ? await asr.localRecognizer(controller.signal)
+    const recognizer = sherpaAsr.includes(engine) ? await asr.managedRecognizer(engine, controller.signal)
+      : engine === LOCAL_ASR.id ? await asr.localRecognizer(controller.signal)
       : await speech.recognition(engine, controller.signal)
     options?.signal?.throwIfAborted()
-    return startTranscription(dataRoot, tasks, meta, engine === 'deepseek' ? 'auto' : language, recognizer, controller, recovery)
+    return startTranscription(dataRoot, tasks, meta, engine === 'deepseek' || sherpaAsr.includes(engine) ? 'auto' : language, recognizer, controller, recovery)
   }
   return startExternalTranscription(asr, dataRoot, tasks, meta, { engine, language }, recovery)
 }
@@ -595,7 +606,7 @@ async function asrModelsRoute(ctx, asr, tasks, request) {
       return json({ error: 'transcribe-busy', message: '有转写任务正在运行，请等任务结束后再迁移模型。' }, 409)
     }
     const status = await asr.status(false)
-    if (status.mode === 'http' && (status.engines || []).some((item) => item.loaded)) {
+    if (status.mode === 'http' && (status.engines || []).some((item) => !item.managed && item.loaded)) {
       return json({
         error: 'asr-bridge-loaded',
         message: 'HTTP 常驻服务已把模型加载进内存，请先停止该服务再迁移，避免文件被占用。',
@@ -1187,7 +1198,7 @@ function engineOf(value) {
 function engineLabel(engine) {
   if (!engine || engine === 'sensevoice') return 'SenseVoiceSmall'
   if (engine === 'deepseek') return 'DeepSeek ASR'
-  return ASR_ENGINES.find((item) => item.id === engine)?.name || engine
+  return extensions[engine]?.name || ASR_ENGINES.find((item) => item.id === engine)?.name || engine
 }
 
 function sessionOf(request) {

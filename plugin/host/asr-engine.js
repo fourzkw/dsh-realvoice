@@ -33,6 +33,8 @@ import {
 
 import { FUNASR_ENGINES as ASR_ENGINES, recognitionCatalog } from './engine-registry.js'
 import { localAsr } from './local-runtime.js'
+import { sherpaAsr } from './model-catalog.js'
+import { discoverModels, resolveModel } from './model-files.js'
 import { createAsrWorkers } from './managed-asr.js'
 import { localAsrStatus, localRecognizer } from './local-asr.js'
 export { ASR_ENGINES }
@@ -139,6 +141,7 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
   const localHttp = value => value?.mode === 'http'
     && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(value.baseUrl).hostname)
   const canWarmupLocally = async id => {
+    if (sherpaAsr.includes(id)) return Boolean(store.managed && (await resolveModel(store, id)).available)
     if (!ASR_ENGINES.some(row => row.id === id)) return false
     const record = await localAsr(store, id)
     return record ? !record.broken : localHttp((await loadConfig()).config)
@@ -155,6 +158,13 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
   }
 
   async function status(force = false, signal) {
+    const result = await funasrStatus(force, signal)
+    if (!store.managed) return result
+    const extra = await discoverModels(store, sherpaAsr)
+    return { ...result, engines: [...result.engines, ...extra] }
+  }
+
+  async function funasrStatus(force, signal) {
     const records = await managed()
     if (!records.some(Boolean)) return externalStatus(force, signal)
     const original = records.every(Boolean) ? baseStatus({ source: 'missing' }, null) : await externalStatus(force, signal)
@@ -178,6 +188,7 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
   }
 
   const warmup = async (engine, { localOnly = false, managedOnly = false, signal } = {}) => {
+    if (sherpaAsr.includes(engine) && store.managed) return store.managed.prepare(engine, signal)
     if (!ASR_ENGINES.some(row => row.id === engine)) throw new AsrError('bad-engine', '此引擎不支持预热。', 400)
     const entry = await managedEntry(engine)
     if (entry) return workers.run(entry, { signal })
@@ -364,6 +375,7 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
   }
 
   return { status, catalog, warmup, canWarmupLocally, release: workers.release, phase: workers.phase, loaded: workers.loaded,
+    managedRecognizer: (id, signal, realtime) => store.managed.recognizer(id, signal, realtime),
     localStatus: () => localAsrStatus(profile), localRecognizer: signal => localRecognizer(profile, signal),
     dispose: workers.dispose, transcribe, save, configFile, modelStorage, saveModelDir, migrateModels, modelDirFile }
 }

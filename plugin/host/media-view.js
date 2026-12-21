@@ -7,6 +7,7 @@ import { pickProviderId } from './official-speech.js'
 import { extractFrames, extractPcm, probeMedia, videoPreview } from './media-codec.js'
 import { measure, eventEngine, transcriptOf } from './media-evidence.js'
 import { pcmToWav } from './speech.js'
+import { idsFor, managedAudio } from './model-catalog.js'
 import { audioStatus, listenToClip } from './audio-understanding.js'
 import { createMediaIndex, diarize, indexStatus } from './media-index.js'
 import { VoiceError } from './voice-profile.js'
@@ -143,9 +144,12 @@ async function saveFrames(route, frames, signal) {
 export function createMediaService(ctx, { store, speech, profile, waitForProvider, config, limits }) {
   const index = createMediaIndex(store)
   const localAudio = createLocalAudio(store)
+  const audioModels = { gemma: localAudio, ...Object.fromEntries(idsFor('understanding').map(id =>
+    [id, createLocalAudio(store, undefined, undefined, undefined, id)])) }
   async function status() {
     const settings = await profile.get()
     const result = { ...audioStatus(settings), revision: settings.revision, ...await indexStatus(store), ...await localAudio.status(settings) }
+    if (idsFor('understanding').includes(result.provider)) Object.assign(result, await audioModels[result.provider].status(settings))
     result.archive = (await acousticRuntime(store)).available
     if (result.provider === 'gemma' && !result.gemma) {
       result.configured = false
@@ -320,9 +324,9 @@ export function createMediaService(ctx, { store, speech, profile, waitForProvide
                 throw new VoiceError('profile-changed', '声音设置已更改，请重新打开分析面板。')
               }
               const read = send => listenToClip(profile, settings, clip, { ...window, evidence: details }, signal, send)
-              details.understanding = settings.understanding === 'gemma' ? await localAudio.use(signal, read, settings) : await read()
-              if (settings.understanding === 'gemma' && localAudio.memory()?.mode === 'cpu' && settings.gemmaVramMiB) {
-                details.notes.push('显存余量不足或无法确认，本次 Gemma 使用 CPU。')
+              details.understanding = managedAudio.includes(settings.understanding) ? await audioModels[settings.understanding].use(signal, read, settings) : await read()
+              if (audioModels[settings.understanding]?.memory()?.mode === 'cpu' && settings.gemmaVramMiB) {
+                details.notes.push('显存余量不足或无法确认，本次原声理解使用 CPU。')
               }
               if (details.understanding.reviews.some(r => r.failed)) details.notes.push('部分复听失败，已保留初次分析和本机测量。')
               details.notes.push('原声分析是候选描述，时间为估计值。请用测量和回听核实。')
@@ -374,5 +378,5 @@ export function createMediaService(ctx, { store, speech, profile, waitForProvide
   }
 
   return { metadata, view, search, status, review, localAudio, archive: memory.archive, stems: memory.preview,
-    forget: memory.forget, dispose() { lifetime.abort(); index.clear(); localAudio.dispose() } }
+    audioModels, forget: memory.forget, dispose() { lifetime.abort(); index.clear(); for (const model of Object.values(audioModels)) model.dispose() } }
 }

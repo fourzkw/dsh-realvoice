@@ -4,7 +4,8 @@ import http from 'node:http'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { apply, IMPORT_LIMITS } from '../host/index.js'
+import { IMPORT_LIMITS } from '../host/index.js'
+import { registerTestWorkbench } from './host-fixture.mjs'
 import { pcmToWav, segmentPcm } from '../host/speech.js'
 
 const FAKE_ENGINE = `
@@ -111,7 +112,7 @@ async function setup({ noSessions = false, inlineTts = true, output, textToSpeec
       return undefined
     },
   }
-  apply(ctx, {
+  registerTestWorkbench(ctx, {
     dataRoot: path.join(root, 'bootstrap'),
     tts: inlineTts ? {
       mode: 'command',
