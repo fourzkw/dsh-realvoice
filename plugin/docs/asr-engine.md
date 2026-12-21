@@ -39,7 +39,7 @@ Host 固定向 `http://127.0.0.1:<端口>/v1/audio/transcriptions` 发送 `POST`
 
 ### 外部服务的模型缓存
 
-FunASR 的权重默认下载到当前用户的缓存目录（Windows 上是 `%USERPROFILE%\.cache\modelscope` 与 `%USERPROFILE%\.cache\huggingface`）。C 盘空间紧张时，可以在 **设置 → 存储与目录 → 模型目录** 里换一个位置：
+FunASR 的权重默认下载到当前用户的缓存目录（Windows 上是 `%USERPROFILE%\.cache\modelscope` 与 `%USERPROFILE%\.cache\huggingface`）。C 盘空间紧张时，可以在 **模型管理 → 语音识别 → 管理 FunASR 模型目录** 里换一个位置：
 
 1. 点「选择目录…」或「输入路径」填一个绝对路径，例如 `D:\models`。
 2. 勾选「保存时把已下载的模型迁移到新目录」后再保存，已下载的模型会直接搬过去，不需要重新下载。

@@ -11,7 +11,7 @@
 | 原声理解 | `midasheng` | MiDashengLM 0.6B Q4_K_M 与专用 llama.cpp 分支 | 1536 MiB |
 | 原声理解 | `lfm3` | LFM3-Audio-2B Q4_K_M 与新版 llama.cpp | 3072 MiB |
 
-估算用于筛选，实际峰值与音频长度、模型、量化和推理框架有关。启动门槛还包括系统预留，默认 4096 MiB。Windows 取可用物理内存与提交余量的较小值。显存只在能够确认单张 NVIDIA 卡时参与 CUDA 准入。内存不足或无法读取余量时会说明原因。内存预留可按[本机运行环境](./realvoice-runtime.md)调整。扩展配置中的 `cudaReserveMiB` 用于 IndexTTS，默认 1024。两款原声模型使用面板的显存预算与预留，预算为 0 时仅用 CPU。
+估算用于筛选，实际峰值与音频长度、模型、量化和推理框架有关。启动门槛还包括系统预留，默认按机器容量自动计算，范围为 768 至 4096 MiB。Windows 取可用物理内存与提交余量的较小值。显存只在能够确认单张 NVIDIA 卡时参与 CUDA 准入。内存不足或无法读取余量时会说明原因。内存预留可按[本机运行环境](./realvoice-runtime.md)调整。扩展配置中的 `cudaReserveMiB` 用于 IndexTTS，默认 1024。两款原声模型使用面板的显存预算与预留，预算为 0 时仅用 CPU。
 
 推荐按任务分组，先筛掉资源不满足的组合，优先已加载、文件齐备的模型。可用线程达到 4 且余量允许时优先推荐 Qwen3-ASR 和 LFM3，普通朗读优先 Piper。未安装的推荐项可作为安装建议。面板中的文件检查不能判断权重内容、驱动或运行时 ABI，实际可用性请通过预热和样音确认。不会自动替换当前选择或转用云端。
 
@@ -74,9 +74,42 @@ node $script $id --root $root --bootstrap $boot --install --commit
 
 有相应 CUDA 开发环境时可将构建选项改为 `-DGGML_CUDA=ON`。脚本下载配套 GGUF 与音频投影文件，并检查服务器命令行选项。请在「模型管理 → 原声理解」选定目标模型后再预热。Host 只在本机回环地址启动服务，使用临时凭证和随机模型别名。更换服务端或模型文件后先释放旧进程。
 
+## 登记自己的模型
+
+在「模型管理 → 添加本机服务」选择用途，填写显示名称、登记 ID、端口、服务端模型 ID。合成服务还要填写音色 ID，多个音色以逗号分隔。登记 ID 自动添加 `user-` 前缀，后缀为 1 至 48 个小写字母、数字、短横线或下划线，首字符为字母或数字。服务端模型 ID 可以包含大小写字母和路径分隔符。多个登记可共用端口。保存时不启动服务、不发送样本。请自行启动服务后，在对应功能中选择模型。
+
+| 用途 | 本机 HTTP 协议 | 使用位置 |
+| --- | --- | --- |
+| 语音识别 | `/v1/audio/transcriptions` 接收 multipart WAV、模型和可选语言，返回含 `text` 的 JSON | 录音转写及会话转写工具 |
+| 语音合成 | `/v1/audio/speech` 接收文字、模型、音色和语速，返回 PCM WAV | 语音合成、音色库和会话合成工具 |
+| 原声理解 | `/v1/chat/completions` 接收 WAV `input_audio`，按提问返回结构化内容 | 先在「原声理解」选用，随后分析录音或会话片段 |
+
+只连接 Host 上的 `127.0.0.1`，禁止重定向。列表的「已登记」表示配置有效，实际连通性在使用时确认。在对应行点击「编辑登记」即可修改或移除。正在使用的原声服务需先切换或关闭。移除登记会保留作品和模型文件。原有的本机听写服务、`asr-engine.json`、`tts-engine.json` 与云端授权继续生效。
+
+在 Host 上也可编辑下方文件的 `models` 区段。下面几项各自独立，请按需合入已有配置，沿用原根目录。
+
+```json
+{
+  "version": 1,
+  "root": "D:/RealVoice",
+  "models": {
+    "user-meeting": { "kind": "asr", "runtime": "http", "name": "会议", "port": 8000, "model": "meeting-asr" },
+    "user-reader": { "kind": "tts", "runtime": "http", "name": "朗读", "port": 8001, "model": "reader", "voices": ["narrator"] },
+    "user-scene": { "kind": "understanding", "runtime": "http", "name": "场景", "port": 8080, "model": "audio" },
+    "user-piper-en": { "kind": "tts", "runtime": "piper", "name": "英文旁白", "python": "sherpa/Scripts/python.exe", "directory": "en", "language": "en" }
+  }
+}
+```
+
+- 只有服务或命令时可省略 `root`。首次安装托管模型时，安装脚本会补上指定的绝对根目录。
+- 新的 sherpa-onnx 实例可使用 `zipformer`、`qwen3-asr` 或 `piper` 作为 `runtime`，其余路径、文件名和模型结构需符合对应适配器约定。每个 ID 独立加载、复用和释放，沿用相应资源预算。参考音色和授权不会复制到新引擎。
+- 只有手写配置可指定 `runtime` 为 `command`。此时填写绝对可执行文件路径 `command` 和字符串数组 `args`。请仅使用可信桥接程序。识别遵循[转写桥协议](./asr-engine.md)，请求中的 `engine` 为登记 ID。合成遵循[合成桥协议](./tts-engine.md)，通过 `probe` 返回音色。命令随任务结束。
+- 工具可以用 `audio_workbench_models` 查看登记的模型，用 `audio_workbench_engines` 或 `audio_workbench_voices` 查询可用 ID。转写传 `engine`，合成传 `provider`。外部服务和一次性命令不提供预热与释放。
+- 登记不会扫描硬盘、安装新推理框架或自动适配任意权重格式。要接入其他模型架构，可以由本机服务或桥接程序提供上述协议。
+
 ## 自定义目录与检查
 
-配置文件名为 `models-v1.json`。根目录必须是绝对路径，内部路径相对于该根目录，不能写入外部路径、启动参数或凭证。下面是自定义布局示例，实际使用时只保留已准备的项。Linux 和 macOS 虚拟环境使用 `bin/python`，服务器文件名一般为 `llama-server`。本轮实测平台为 Windows x64。
+配置文件名为 `models-v1.json`。托管模型的根目录必须是绝对路径，内部路径相对于该根目录，不能写入外部路径、启动参数或凭证。下面是自定义布局示例，实际使用时只保留已准备的项。Linux 和 macOS 虚拟环境使用 `bin/python`，服务器文件名一般为 `llama-server`。本轮实测平台为 Windows x64。
 
 ```json
 {

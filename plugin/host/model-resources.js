@@ -13,7 +13,7 @@ import { VoiceError } from './voice-profile.js'
 const run = promisify(execFile)
 const probeFile = fileURLToPath(new URL('../tools/media/memory.py', import.meta.url))
 const mib = 1024 * 1024
-// Large models (>= 2 GiB estimate) keep the normal reserve plus 4 GiB free.
+// Legacy CPU workers need extra headroom during initialization.
 export const largeStartMiB = reserveMiB => (memoryReserveValue(reserveMiB) ?? memoryReserve.default) + 4096
 const message = '可用内存或系统提交余量不足。可按需释放闲置模型或稍后重试；低内存设备可在 realvoice.json 中调低 memoryReserveMiB。'
 const deny = text => new VoiceError('system-memory', text || message, 503)
@@ -26,6 +26,7 @@ const estimates = {
   sensevoice: 1024, scan: 1536, stems: 3072, sound: 512, clap: 768, events: 512,
   speakers: 768, semantic: 768, command: 3072, inference: 256,
 }
+const largeStarts = new Set(['gemma', 'e4b-qat', 'nano', 'paraformer', 'v5turbo', 'stems', 'command'])
 const priorities = { realtime: 0, transcription: 1, background: 2 }
 
 export function memoryPolicy({ physicalMiB, commitMiB, reserveMiB }, kind, extraMiB = 0) {
@@ -34,11 +35,8 @@ export function memoryPolicy({ physicalMiB, commitMiB, reserveMiB }, kind, extra
   const level = available < reserve ? 'critical' : available < reserve + 2048 ? 'low' : available < reserve + 4096 ? 'caution' : 'normal'
   const cost = estimates[kind]
   if (!cost || !Number.isFinite(available) || !Number.isFinite(extraMiB) || extraMiB < 0) throw deny()
-  // Small ONNX and GGUF workers have individual estimates. The
-  // configured system reserve remains a hard floor, including on low RAM hosts.
-  const explicitBudget = extensionIds.includes(kind) || kind === 'qwen3-large'
-  const requiredMiB = Math.max(explicitBudget ? reserve : cost >= 2048 ? reserve + 4096 : kind === 'inference' ? reserve : reserve + 2048,
-    reserve + cost + Math.ceil(extraMiB))
+  // Only heavy legacy runtimes have a separate CPU startup floor.
+  const requiredMiB = reserve + Math.max(largeStarts.has(kind) ? 4096 : 0, cost + Math.ceil(extraMiB))
   return { level, requiredMiB, allowed: available >= requiredMiB }
 }
 
@@ -78,7 +76,7 @@ export function systemProbe(store, io = {}) {
   let reader
   return async () => {
     const reserveMiB = io.reserveMiB === undefined
-      ? await memoryReserveFor(store)
+      ? await memoryReserveFor(store, io.capacityMiB)
       : memoryReserveValue(io.reserveMiB) ?? memoryReserve.default
     if (platform === 'linux') return { ...await linuxReading(readFile), reserveMiB }
     const physicalMiB = Math.floor(free() / mib)
@@ -208,15 +206,15 @@ export function recommendModels(rows, memory, vramMiB, threads) {
   const free = Math.min(memory.physicalMiB, memory.commitMiB ?? Infinity)
   const known = Number.isFinite(free) && Number.isFinite(memory.reserveMiB)
   const choices = rows.map(row => {
-    const cost = estimates[row.budget]
-    const requiredMiB = known ? memory.reserveMiB + (row.loaded ? estimates.inference : cost) : null
+    if (row.custom && !row.managed && !row.budget) return { ...row, recommended: false }
+    const requiredMiB = known ? memoryPolicy(memory, row.loaded ? 'inference' : row.budget).requiredMiB : null
     const gpu = row.cuda && row.device !== 'cpu' && !row.loaded ? row.cuda + (row.reserveGpu || 1024) : 0
     const reason = !known ? '内存余量未知' : free < requiredMiB ? '内存余量不足'
       : gpu && vramMiB == null ? '无法确认显存' : gpu > vramMiB ? '显存余量不足' : ''
     return { ...row, requiredMiB, requiredVramMiB: gpu, fit: !reason, fitReason: reason, recommended: false }
   })
   for (const kind of ['asr', 'tts', 'understanding']) {
-    const viable = choices.filter(row => row.kind === kind && row.fit)
+    const viable = choices.filter(row => row.kind === kind && row.fit && (!row.custom || (row.managed && row.available)))
     // Prefer already loaded and usable models. Never start one during discovery.
     const rank = row => (row.loaded ? 16 : 0) + (row.available ? 8 : 0) +
       (row.id === 'piper' ? 2 : ['lfm3', 'qwen3-asr'].includes(row.id) && threads >= 4 ? 2 : 0)
@@ -227,71 +225,82 @@ export function recommendModels(rows, memory, vramMiB, threads) {
     availableMiB: known ? free : null, reserveMiB: memory.reserveMiB }, choices }
 }
 
+// A model has one owner. All callers observe that owner's phase and only
+// the owner may start or stop a process. External services have no owner here.
 export function modelControls({ store, media, tts, asr, profile }) {
-  async function prepareGemma(signal) {
-    const settings = await profile.get()
-    if (settings.understanding !== 'gemma') {
-      throw new VoiceError('model-disabled', '请先在原声理解设置中启用本机 Gemma。', 409)
-    }
-    // The local server checks its model alias before use. No sample or
-    // generated question is needed to verify that it is ready.
-    await media.localAudio.use(signal, () => {}, settings)
-  }
-  const handlers = {
-    gemma: [media.localAudio.phase, media.localAudio.release, prepareGemma],
-    ...Object.fromEntries(idsFor('understanding').filter(id => media.audioModels?.[id]).map(id => {
-      const service = media.audioModels[id]
-      return [id, [service.phase, service.release, async signal => {
+  const controls = new Map()
+  for (const id of ['gemma', ...idsFor('understanding')]) {
+    const service = id === 'gemma' ? media.localAudio : media.audioModels?.[id]
+    if (!service) continue
+    controls.set(id, {
+      phase: service.phase, release: service.release,
+      async prepare(signal) {
         const settings = await profile.get()
         if (settings.understanding !== id) throw new VoiceError('model-disabled', '请先在原声理解设置中选用此模型。', 409)
         await service.use(signal, () => {}, settings)
-      }]]
-    })),
-    ...Object.fromEntries(extensionIds.filter(id => store.managed && extensions[id].kind !== 'understanding').map(id =>
-      [id, [() => store.managed.phase(id), () => store.managed.release(id), signal => store.managed.prepare(id, signal)]])),
-    v5turbo: [() => tts.turboState().phase, tts.releaseTurbo, signal => tts.prepareTurbo({ signal, wait: true })],
-    ...Object.fromEntries(['paraformer', 'nano'].map(id =>
-      [id, [() => asr.phase(id), () => asr.release(id), signal => asr.warmup(id, { managedOnly: true, localOnly: true, signal })]])),
+      },
+    })
   }
-  return async function models(action, target, signal = new AbortController().signal) {
-    signal.throwIfAborted()
-    const specific = typeof target === 'string' && Object.hasOwn(handlers, target)
+  controls.set('v5turbo', {
+    phase: () => tts.turboState().phase, release: tts.releaseTurbo,
+    prepare: (signal, wait) => tts.prepareTurbo({ signal, wait }),
+  })
+  for (const id of ['paraformer', 'nano']) controls.set(id, {
+    phase: () => asr.phase(id), release: () => asr.release(id),
+    prepare: signal => asr.warmup(id, { managedOnly: true, localOnly: true, signal }),
+  })
+  const worker = id => ({
+    phase: () => store.managed.phase(id), release: () => store.managed.release(id),
+    prepare: signal => store.managed.prepare(id, signal), revalidate: true,
+  })
+  if (store.managed) {
+    for (const id of [...idsFor('asr'), ...idsFor('tts')]) controls.set(id, worker(id))
+  }
+
+  return async function models(action, target, signal = new AbortController().signal, { inventory = true, wait = true, cancelWarmup = false } = {}) {
+    signal?.throwIfAborted()
+    const handlers = new Map(controls)
+    // A removed file entry must still be releasable until its worker exits.
+    const { rows: custom = [], warnings = [] } = await store.registry?.snapshot() || {}
+    signal?.throwIfAborted()
+    for (const row of custom) if (row.managed) handlers.set(row.id, worker(row.id))
+    for (const id of store.managed?.activeIds?.() || []) if (!handlers.has(id)) handlers.set(id, worker(id))
+    const specific = handlers.get(target)
     if (!['status', 'release', 'prepare'].includes(action) ||
         (action === 'release' && target !== 'idle' && !specific) || (action === 'prepare' && !specific)) {
       throw new VoiceError('model-action', '请选择支持的本机模型。')
     }
     const released = [], skipped = []
     if (action === 'prepare') {
-      const [phase, , prepare] = handlers[target]
-      const state = phase()
-      if (state === 'cold' || (state === 'ready' && extensionIds.includes(target))) {
-        await prepare(signal)
-        signal.throwIfAborted()
-        if (phase() !== 'ready') throw new VoiceError('model-not-ready', '预热未完成，请查询状态并检查模型配置。', 409)
+      const state = specific.phase()
+      if (state === 'cold' || (state === 'ready' && specific.revalidate)) {
+        await specific.prepare(signal, wait)
+        signal?.throwIfAborted()
+        if (wait && specific.phase() !== 'ready') throw new VoiceError('model-not-ready', '预热未完成，请查询状态并检查模型配置。', 409)
       } else if (state !== 'ready') skipped.push(target)
     }
     if (action === 'release') {
-      for (const [name, [phase, release]] of Object.entries(handlers)) {
+      for (const [name, handler] of handlers) {
         if (target !== 'idle' && target !== name) continue
-        const current = phase()
-        if (current === 'ready') {
-          release()
-          released.push(name)
-        } else if (current !== 'cold') skipped.push(name)
+        const current = handler.phase()
+        const cancel = cancelWarmup && target === 'v5turbo' && current === 'loading'
+        if ((current === 'ready' || cancel) && handler.release() !== false) released.push(name)
+        else if (current !== 'cold') skipped.push(name)
       }
     }
     const memory = await store.resources.status(true)
-    const models = Object.fromEntries(Object.entries(handlers).map(([id, [phase]]) => [id, phase()]))
+    const models = Object.fromEntries(Array.from(handlers, ([id, handler]) => [id, handler.phase()]))
     let discovery
-    if (store.managed && action === 'status') {
+    if (store.managed && action === 'status' && inventory) {
       const [rows, vram] = await Promise.all([discoverModels(store), freeVram(store.bootstrap, signal)])
+      if (custom.length) rows.push(...await store.registry.describe(custom))
       for (const row of rows) {
-        row.phase = models[row.id]
+        row.phase = models[row.id] || 'external'
         row.loaded = row.phase === 'ready'
         const plan = media.audioModels?.[row.id]?.memory()
         if (plan) row.device = plan.mode === 'auto' ? 'cuda' : 'cpu'
       }
-      discovery = recommendModels(rows, memory, vram, availableParallelism())
+      discovery = { ...recommendModels(rows, memory, vram, availableParallelism()), warnings }
     }
     return { memory, models, ...discovery, released, skipped, ...(action === 'prepare' ? { prepared: models[target] === 'ready' && !skipped.length } : {}) }
   }

@@ -97,6 +97,9 @@ async function main() {
   const legacy = previous === undefined ? await read(path.join(bootstrap, 'realvoice.json')) : null
   if (legacy?.models) fail('realvoice.json 已有 models 部分，请先将该部分连同 version 和 root 复制到 models-v1.json，以保留现有项目。')
   const config = previous === undefined ? { version: 1, root, models: {} } : structuredClone(previous)
+  // A service-only registry has no model root until the first installation.
+  if (config?.version === 1 && config.root === undefined && config.models &&
+      Object.keys(config.models).every(key => key.startsWith('user-') && ['http', 'command'].includes(config.models[key]?.runtime))) config.root = root
   const runtime = runtimeFromConfig(config)
   if (!runtime || path.relative(runtime.root, root) || !config.models || typeof config.models !== 'object'
     || Array.isArray(config.models)) fail('原配置格式或根目录不一致，未写入。')

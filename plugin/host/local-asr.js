@@ -33,15 +33,18 @@ async function readText(response) {
   return result.text.trim()
 }
 
-export async function localRecognizer(profile, signal) {
-  const current = profile.localAsrSignal()
-  signal = signal ? AbortSignal.any([signal, current]) : current
-  const { localAsrPort, localAsrModel } = await profile.get()
+export async function localRecognizer(profile, signal, row) {
+  if (!row) {
+    const current = profile.localAsrSignal()
+    signal = signal ? AbortSignal.any([signal, current]) : current
+  }
+  const { localAsrPort, localAsrModel } = row ? { localAsrPort: row.port, localAsrModel: row.model } : await profile.get()
+  const engine = row?.id || LOCAL_ASR.id
   signal.throwIfAborted()
   if (!localAsrModel) throw new VoiceError('local-asr-unconfigured', configure, 409)
   const url = 'http://127.0.0.1:' + localAsrPort + '/v1/audio/transcriptions'
   return {
-    engine: LOCAL_ASR.id, providerId: 'asr:' + LOCAL_ASR.id, name: LOCAL_ASR.name + ' · ' + localAsrModel, signal,
+    engine, providerId: 'asr:' + engine, name: row?.name || LOCAL_ASR.name + ' · ' + localAsrModel, signal,
     async transcribe(audio, language = 'auto') {
       signal.throwIfAborted()
       const body = new FormData()

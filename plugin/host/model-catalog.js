@@ -21,3 +21,8 @@ export const managedAudio = ['gemma', ...idsFor('understanding')]
 export const managedIds = ['gemma', 'v5turbo', 'paraformer', 'nano', ...extensionIds]
 export const sherpaAsr = idsFor('asr')
 export const localSynthesis = idsFor('tts')
+
+// Named instances may use a supported worker protocol without inheriting
+// reference-voice grants, live microphone access or startup warm-up.
+export const customModelId = id => typeof id === 'string' && /^user-[a-z0-9][a-z0-9_-]{0,47}$/.test(id)
+export const namedRuntimes = [...sherpaAsr, 'piper']

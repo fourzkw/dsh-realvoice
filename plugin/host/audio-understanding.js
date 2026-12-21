@@ -40,7 +40,7 @@ initialFormat.json_schema.schema.properties.relisten = { anyOf: [
 
 export function audioStatus(settings) {
   const provider = settings.understanding
-  const model = provider === 'gemma' ? gemmaModels[settings.gemmaVariant ?? 'e2b'] : provider === 'local' ? settings.localAudioModel : managedAudio.includes(provider) ? extensions[provider].name : null
+  const model = provider === 'gemma' ? gemmaModels[settings.gemmaVariant ?? 'e2b'] : provider === 'local' ? settings.localAudioModel : managedAudio.includes(provider) ? extensions[provider].name : settings.customAudio?.model || null
   const reason = model ? '' : '在「模型管理 → 原声理解」选择本机引擎。'
   return { provider, model, configured: !!model, reason }
 }
@@ -110,7 +110,7 @@ async function requestAnalysis(settings, clip, question, signal, retry, transpor
     : promptFor(clip, question, retry)
   const wav = pcmToWav(new Int16Array(clip.pcm.buffer, clip.pcm.byteOffset, clip.pcm.length / 2)).toString('base64')
   const url = managedAudio.includes(provider) ? 'managed:' + provider
-    : 'http://127.0.0.1:' + settings.localAudioPort + '/v1/chat/completions'
+    : 'http://127.0.0.1:' + (settings.customAudio?.port || settings.localAudioPort) + '/v1/chat/completions'
   const body = {
     model, stream: false, temperature: 0, max_tokens: live ? 8 : 1100,
     ...((retry && provider === 'gemma') || (provider !== 'gemma' && managedAudio.includes(provider) && !live)

@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createModelResources, largeStartMiB, linuxReading, memoryPolicy, modelControls, systemProbe } from '../host/model-resources.js'
-import { memoryReserve, memoryReserveFor, memoryReserveValue } from '../host/local-runtime.js'
+import { automaticReserve, memoryReserve, memoryReserveFor, memoryReserveValue } from '../host/local-runtime.js'
 import { createLocalAudio } from '../host/local-audio.js'
 import { createAsrWorkers } from '../host/managed-asr.js'
 import { createMediaService } from '../host/media-view.js'
@@ -27,7 +27,7 @@ async function fixture(t) {
 
 test('admission uses the lower system counter, startup estimates and input size', () => {
   for (const sample of [n => free(n), n => free(high, n)]) {
-    for (const [kind, min] of Object.entries({ inference: 4352, sensevoice: 6144, scan: 6144,
+    for (const [kind, min] of Object.entries({ inference: 4352, sensevoice: 5120, scan: 5632,
       gemma: 8192, 'e4b-qat': 10240, paraformer: 8192, nano: 8192, stems: 8192, v5turbo: 8192 })) {
       assert.equal(memoryPolicy(sample(min - 1), kind).allowed, false, kind)
       assert.equal(memoryPolicy(sample(min), kind).allowed, true, kind)
@@ -50,9 +50,9 @@ test('memory reserve shifts pressure levels and admission thresholds', () => {
   assert.equal(largeStartMiB(undefined), 8192)
   assert.equal(largeStartMiB(999999), 8192)
   const reserve = 1024
-  const minimum = { inference: 1280, sensevoice: 3072, scan: 3072, gemma: 5120, 'e4b-qat': 7168,
-    nano: 5120, paraformer: 5120, stems: 5120, v5turbo: 5120, command: 5120, sound: 3072, clap: 3072,
-    events: 3072, speakers: 3072, semantic: 3072 }
+  const minimum = { inference: 1280, sensevoice: 2048, scan: 2560, gemma: 5120, 'e4b-qat': 7168,
+    nano: 5120, paraformer: 5120, stems: 5120, v5turbo: 5120, command: 5120, sound: 1536, clap: 1792,
+    events: 1536, speakers: 1792, semantic: 1792 }
   for (const sample of [n => free(n), n => free(high, n)]) {
     for (const [kind, min] of Object.entries(minimum)) {
       assert.equal(memoryPolicy({ ...sample(min - 1), reserveMiB: reserve }, kind).allowed, false, kind)
@@ -71,7 +71,7 @@ test('memory reserve shifts pressure levels and admission thresholds', () => {
   assert.equal(memoryPolicy({ ...free(3548), reserveMiB: reserve }, 'sensevoice', 1500).allowed, true)
   // Invalid reserves fall back to the safe default rather than disabling protection.
   for (const bad of [0, 511, 65537, 'x', NaN, null]) {
-    assert.equal(memoryPolicy({ ...free(6143), reserveMiB: bad }, 'scan').requiredMiB, 6144, String(bad))
+    assert.equal(memoryPolicy({ ...free(6143), reserveMiB: bad }, 'scan').requiredMiB, 5632, String(bad))
   }
 })
 
@@ -84,7 +84,12 @@ test('memory reserve reads realvoice.json without a model runtime and env overri
     else process.env.REALVOICE_MEMORY_RESERVE_MIB = previous
   })
   delete process.env.REALVOICE_MEMORY_RESERVE_MIB
-  assert.equal(await memoryReserveFor(store), 4096)
+  assert.equal(await memoryReserveFor(store, 8192), 1024)
+  assert.equal(await memoryReserveFor(store, 16384), 2048)
+  assert.equal(automaticReserve(2048), 768)
+  assert.equal(automaticReserve(131072), 4096)
+  assert.equal(automaticReserve(65536, 8192), 1024)
+  assert.equal(automaticReserve(NaN), 4096)
   await fs.writeFile(join(root, 'realvoice.json'), JSON.stringify({ memoryReserveMiB: 1024 }))
   assert.equal(await memoryReserveFor(store), 1024)
   await fs.writeFile(join(root, 'realvoice.json'), JSON.stringify({ memoryReserveMiB: '2048' }))
@@ -129,7 +134,7 @@ test('Linux sandbox without overcommit_memory admits small models under a lower 
   const store = { bootstrap: root }
   const eacces = Object.assign(new Error('EACCES'), { code: 'EACCES' })
   let meminfo = 'MemAvailable: 4300800 kB\nCommitLimit: 5000000 kB\nCommitted_AS: 1000000 kB\n'
-  const io = { platform: 'linux', freemem: () => { throw eacces }, readFile: async file => {
+  const io = { capacityMiB: 32768, platform: 'linux', freemem: () => { throw eacces }, readFile: async file => {
     if (file === '/proc/meminfo') return meminfo
     if (file === '/proc/sys/vm/overcommit_memory') throw eacces
     throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
@@ -140,12 +145,12 @@ test('Linux sandbox without overcommit_memory admits small models under a lower 
     else process.env.REALVOICE_MEMORY_RESERVE_MIB = previous
   })
   delete process.env.REALVOICE_MEMORY_RESERVE_MIB
-  // Default reserve: 4.2 GiB is measurable, but a 1024 MiB model still needs reserve + 2 GiB.
+  // Default reserve: 4.2 GiB is measurable, but a 1024 MiB model still needs reserve + 1 GiB.
   const strict = createModelResources(store, systemProbe(store, io))
   const deniedNote = await strict.check('sensevoice').catch(error => error)
   assert.equal(deniedNote.code, 'system-memory')
   assert.equal(deniedNote.probeFailed, undefined)
-  assert.equal(deniedNote.requiredMiB, 6144)
+  assert.equal(deniedNote.requiredMiB, 5120)
   const before = await strict.status(true)
   assert.deepEqual({ physicalMiB: before.physicalMiB, commitMiB: before.commitMiB, reserveMiB: before.reserveMiB, level: before.level },
     { physicalMiB: 4200, commitMiB: null, reserveMiB: 4096, level: 'low' })
@@ -156,7 +161,7 @@ test('Linux sandbox without overcommit_memory admits small models under a lower 
   const relaxed = createModelResources(store, systemProbe(store, io))
   t.after(() => relaxed.dispose())
   const policy = await relaxed.check('sensevoice')
-  assert.equal(policy.requiredMiB, 3072)
+  assert.equal(policy.requiredMiB, 2048)
   assert.equal(policy.level, 'caution')
   assert.equal(policy.allowed, true)
   const gemma = await relaxed.check('gemma').catch(error => error)
@@ -165,10 +170,10 @@ test('Linux sandbox without overcommit_memory admits small models under a lower 
   assert.equal((await relaxed.status(true)).reserveMiB, 1024)
 
   // The environment variable overrides the file for this process.
-  process.env.REALVOICE_MEMORY_RESERVE_MIB = '2048'
-  assert.equal((await relaxed.status(true)).reserveMiB, 2048)
+  process.env.REALVOICE_MEMORY_RESERVE_MIB = '3584'
+  assert.equal((await relaxed.status(true)).reserveMiB, 3584)
   const envDenied = await relaxed.check('sensevoice').catch(error => error)
-  assert.equal(envDenied.requiredMiB, 4096)
+  assert.equal(envDenied.requiredMiB, 4608)
   assert.equal(envDenied.probeFailed, undefined)
   delete process.env.REALVOICE_MEMORY_RESERVE_MIB
 

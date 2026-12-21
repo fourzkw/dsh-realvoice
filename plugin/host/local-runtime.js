@@ -1,7 +1,7 @@
 // Trusted local configuration only. The caller cannot pick an executable,
 // a reference file, the weights or an environment via a tool or an RPC.
 import { mkdirSync, promises as fs } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, totalmem } from 'node:os'
 import path from 'node:path'
 import { readJsonFile } from './storage.js'
 
@@ -25,11 +25,24 @@ async function configFile(store) {
 
 // The environment variable overrides the preferred config file for one
 // process, including when realvoice.json keeps a different model setup.
-export async function memoryReserveFor(store) {
+// Keep the reserve stable as jobs come and go. Use the lower capacity when
+// the OS reports a container limit. Round to 256 MiB for predictable settings.
+export function automaticReserve(totalMiB, limitMiB = 0) {
+  const capacity = limitMiB > 0 ? Math.min(totalMiB, limitMiB) : totalMiB
+  if (!Number.isFinite(capacity) || capacity <= 0) return memoryReserve.default
+  return Math.max(768, Math.min(memoryReserve.default, Math.round(capacity / 2048) * 256))
+}
+
+export async function memoryReserveFor(store, capacityMiB) {
   const fromEnv = memoryReserveValue(process.env.REALVOICE_MEMORY_RESERVE_MIB)
   if (fromEnv != null) return fromEnv
   const config = await readJsonFile(await configFile(store))
-  return memoryReserveValue(config?.memoryReserveMiB) ?? memoryReserve.default
+  if (config && Object.hasOwn(config, 'memoryReserveMiB') && config.memoryReserveMiB !== 'auto') {
+    return memoryReserveValue(config.memoryReserveMiB) ?? memoryReserve.default
+  }
+  return capacityMiB === undefined
+    ? automaticReserve(totalmem() / 2 ** 20, (process.constrainedMemory?.() || 0) / 2 ** 20)
+    : automaticReserve(capacityMiB)
 }
 
 export async function localAsr(store, id) {
@@ -62,13 +75,18 @@ export async function analysisRuntime(store, section) {
   return loadRuntime(path.join(homedir(), '.realvoice', 'analysis-v1', 'runtime.json'))
 }
 
-// Keep portable environments independent of existing ASR, voice and Gemma roots.
+// Use the existing config in place. Never create a new file that would hide
+// a legacy models section and its relative paths.
+export async function modelConfigFile(store) {
+  const file = path.join(store.bootstrap, 'models-v1.json')
+  if (await fs.stat(file).catch(() => null)) return file
+  const legacy = await configFile(store)
+  return (await readJsonFile(legacy))?.models ? legacy : file
+}
+
 export async function extensionRuntime(store) {
   if (!store?.bootstrap) return null
-  const file = path.join(store.bootstrap, 'models-v1.json')
-  if (await fs.stat(file).catch(() => null)) return loadRuntime(file)
-  const runtime = await runtimeFor(store)
-  return runtime?.config.models ? runtime : null
+  return loadRuntime(await modelConfigFile(store))
 }
 
 async function loadRuntime(file) {
