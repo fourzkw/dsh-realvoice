@@ -8,6 +8,8 @@ For video, the assistant can compare sounds with sampled frames. You can also re
 
 Open **模型管理** to check memory, installation status and recommendations. Choose Zipformer for lightweight Mandarin recognition or Qwen3-ASR for multilingual recognition. Create WAV files with Piper or a separately authorized IndexTTS 2.5 voice. MiDashengLM and LFM3-Audio-2B can answer questions about audio clips. These models load on first use or explicit warm-up. See the [installation commands and model IDs](./model-runtimes.md).
 
+Use **模型管理 → 添加本机服务** to register one or more compatible local services for file transcription, WAV synthesis or audio analysis. Each entry has its own ID and uses a fixed endpoint on `127.0.0.1`. Select the model on the corresponding task page. **编辑登记** edits or removes the registration. The service process remains under your control. You can retry a failed local transcription on its recording page or a failed local synthesis from its history card.
+
 ## First use
 
 Open **语音工作台** in the left navigation. Look under **更多** if the entry is unpinned. You can use the workbench without opening a chat. Under **语音交互**, read-aloud and dictation initially follow DSH.
@@ -41,7 +43,7 @@ If you already run an OpenAI-compatible transcription service such as a local Wh
 
 Ask the assistant to prewarm an installed model such as Gemma, V5 Turbo, Paraformer or Fun-ASR-Nano without submitting audio or text for processing. If memory runs low, the assistant can choose one idle model to release, check available memory again and retry. A blocked background task started by the assistant can wake its original chat and trigger a model call. Scans resume from the last saved window. Transcription and synthesis restart from the beginning. Recovery allows up to two releases and two retries per task.
 
-Open **模型管理 → 本机模型与内存** and choose **查看内存与模型** to see available memory and commit headroom. Select **释放闲置模型** or ask the assistant to release a specific idle model. Loading and busy models are skipped. RealVoice keeps resident models loaded through idle time and memory pressure. If a scan pauses, select **继续扫描** once memory is available to resume from the last saved window. On Linux and Android proot, RealVoice reads `MemAvailable` from `/proc/meminfo`; low-memory devices can lower `memoryReserveMiB` in `realvoice.json` (default 4096 MiB). See [local runtime settings](./realvoice-runtime.md).
+Open **模型管理 → 本机模型与内存** and choose **查看内存与模型** to see available memory and commit headroom. Select **释放闲置模型** or ask the assistant to release a specific idle model. Loading and busy models are skipped. RealVoice keeps resident models loaded through idle time and memory pressure. If a scan pauses, select **继续扫描** once memory is available to resume from the last saved window. On Linux and Android proot, RealVoice reads `MemAvailable` from `/proc/meminfo`. The default system reserve is one eighth of memory, rounded to 256 MiB and limited to 768–4096 MiB. An explicit `memoryReserveMiB` in `realvoice.json` overrides it. See [local runtime settings](./realvoice-runtime.md).
 
 ## Automatic warm-up at startup
 
@@ -83,7 +85,7 @@ Recordings can be corrected and exported under **录音与分析** as TXT, Markd
 
 Recordings, transcripts and generated audio share one library under `audio-workbench` in the DSH data folder. You can choose another location under **设置 → 存储与目录**. Switching chats or workspaces keeps this library and running tasks. Chat tools can query its recordings and transcripts. Raw attachments remain scoped to the original chat. Importing an attachment creates a separate library recording.
 
-Changing the library folder leaves existing files in place. Select the previous folder to access them again. The model cache has its own location setting.
+Changing the library folder leaves existing files in place. Select the previous folder to access them again. Use **模型管理 → 语音识别 → 管理 FunASR 模型目录** to manage the FunASR cache.
 
 ## Speaking during a call
 

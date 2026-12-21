@@ -5,6 +5,8 @@ import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { createModelRegistry } from '../host/model-registry.js'
+import { modelControls } from '../host/model-resources.js'
 import { createManagedModels } from '../host/managed-models.js'
 import { discoverModels, resolveModel } from '../host/model-files.js'
 import { createModelResources, recommendModels } from '../host/model-resources.js'
@@ -93,6 +95,36 @@ test('extension inventory exposes six models without starting inference or revea
   assert.equal((await resolveModel(store, 'qwen3-asr')).budget, 'qwen3-large')
   await assert.rejects(store.managed.prepare('zipformer'), { code: 'model-unavailable' })
   assert.equal(children.length, 0)
+})
+
+test('additional sherpa models have independent worker identities and inherit framework budgets', async t => {
+  const { store, models, save, children } = await fixture(t)
+  store.registry = createModelRegistry(store)
+  models['user-north'] = { ...models.zipformer, name: 'North', runtime: 'zipformer', kind: 'asr' }
+  models['user-voice'] = { ...models.piper, name: 'Voice', runtime: 'piper', kind: 'tts' }
+  await save()
+  const signal = new AbortController().signal
+  const idle = () => 'cold'
+  const control = modelControls({ store, media: { localAudio: { phase: idle } }, asr: { phase: idle },
+    tts: { turboState: () => ({ phase: 'cold' }) } })
+  const status = await control('status')
+  const custom = status.choices.find(row => row.id === 'user-north')
+  assert.equal(custom.name, 'North')
+  assert.equal(custom.requiredMiB, 1024 + 384)
+  assert.equal(children.length, 0)
+  assert.equal((await control('prepare', 'user-north', signal)).prepared, true)
+  const recognize = await store.managed.recognizer('user-north', signal)
+  assert.equal((await recognize.transcribe(wav)).text, '样例')
+  assert.equal(children[0].id, 'zipformer')
+  await control('prepare', 'zipformer', signal)
+  await control('prepare', 'user-voice', signal)
+  assert.equal(children[2].id, 'piper')
+  assert.equal((await store.managed.synthesis('user-voice')).label, 'Voice')
+  delete models['user-north']
+  await save()
+  assert.deepEqual((await control('release', 'user-north')).released, ['user-north'])
+  assert.equal(store.managed.phase('zipformer'), 'ready')
+  assert.equal(store.managed.phase('user-voice'), 'ready')
 })
 
 test('ASR first use, reuse, isolated release, config changes and cancellation share a startup queue', async t => {

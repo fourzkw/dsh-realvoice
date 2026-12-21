@@ -5,11 +5,11 @@ import { VoiceError } from './voice-profile.js'
 
 // Only locally registered adapters can run at startup. An engine ID from a
 // settings file or the browser is never an executable, a URL or a provider.
-export function localWarmups({ tts, speech, asr }) {
+export function localWarmups({ tts, speech, asr, models }) {
   return [
     {
       kind: 'tts', engine: 'v5turbo', name: 'V5 Turbo', onSelect: true,
-      prepare: () => tts.prepareTurbo(),
+      prepare: signal => models ? models('prepare', 'v5turbo', signal, { wait: false }) : tts.prepareTurbo(),
     },
     {
       kind: 'asr', engine: 'sensevoice', name: 'SenseVoice',
@@ -30,7 +30,8 @@ export function localWarmups({ tts, speech, asr }) {
       kind: 'asr', engine: id, name,
       hint: '启动时加载选中的识别模型。手动接入的本机服务需提前启动。',
       supported: () => asr.canWarmupLocally(id),
-      prepare: signal => asr.warmup(id, { localOnly: true, signal }),
+      prepare: async signal => models && (sherpaAsr.includes(id) || await asr.isManaged(id))
+        ? models('prepare', id, signal) : asr.warmup(id, { localOnly: true, signal }),
     })),
   ]
 }

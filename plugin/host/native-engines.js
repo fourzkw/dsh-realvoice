@@ -8,7 +8,7 @@ import { sherpaAsr } from './model-catalog.js'
 import { LOCAL_ASR } from './engine-registry.js'
 import { createModelWarmups, localWarmups } from './model-warmup.js'
 
-export function createNativeEngines({ store, tts, asr, speech, profile, waitForProvider }) {
+export function createNativeEngines({ store, tts, asr, speech, profile, models, waitForProvider }) {
   async function check(engine) {
     if (engine === 'v5turbo') {
       const { engine: status, presets } = await tts.voices('v5turbo')
@@ -69,7 +69,7 @@ export function createNativeEngines({ store, tts, asr, speech, profile, waitForP
     if (!result.stream || result.sampleRate !== 48000) throw new VoiceError('bad-pcm', 'V5 Turbo 返回的音频格式无效。')
     yield * result.stream
   }
-  const warmups = createModelWarmups(localWarmups({ tts, speech, asr }), profile)
+  const warmups = createModelWarmups(localWarmups({ tts, speech, asr, models }), profile)
   return { check, listen, speak, warmups,
     localPreparation: speech?.localPreparation, bootstrap: store.bootstrap }
 }

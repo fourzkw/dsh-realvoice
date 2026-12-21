@@ -10,38 +10,48 @@
 
 | AI 使用的操作 | 效果 |
 | --- | --- |
+| `retry` 带 `recoveryId` | 先核对原任务和余量，足够就直接继续。如已选定一个后续用不到的候选，可同时传 `model`。只有仍需释放时才释放它，随后复查余量，满足条件才继续 |
 | `status` 带 `recoveryId` | 重新核对原任务、系统余量、候选模型和剩余次数 |
 | `release` 带 `recoveryId` 和单个 `model` | 仅在余量仍不足时释放所选闲置候选，跳过加载中、使用中和原任务所需的模型 |
 | `resume` 带 `recoveryId` | 余量足够才重试。扫描从已提交的窗口继续。转写、合成、预热、检索和片段分析重新执行该操作 |
 
-按返回的 `recovery.next` 决定下一步。若为 `stop`，请保留已有结果并告知用户。AI 必须自行判断候选模型后续是否仍需要，允许放弃释放。每次恢复流程最多释放两个闲置模型、重试两次。若重试再次受阻，使用返回的新 ID。恢复 ID 绑定会话和录音库，最长保留 30 分钟，同时最多保留 32 个。切换录音库、任务被替换、用户中止、插件停用或重启 DSH 后，请重新检查任务。ID 到期只清理恢复信息，常驻模型保持加载。
+面板中，失败的本机转写可按「重试转写」沿用引擎和语言。失败或中断的本机合成可在历史里点「重试合成」，沿用原文、角色、模型和音色版本，另存新任务。已移除的引擎需要重新选择。云端任务仍走发送确认流程。
+
+AI 按返回的 `recovery.next` 决定下一步。收到 `resume` 时可直接调用 `retry`。收到 `release` 时可指定一个候选并调用 `retry`，原有分步操作继续有效。若为 `stop`，请保留已有结果并告知用户。AI 必须自行判断候选模型后续是否仍需要，允许放弃释放。每次恢复流程最多释放两个闲置模型、重试两次。若重试再次受阻，使用返回的新 ID。恢复 ID 绑定会话和录音库，最长保留 30 分钟，同时最多保留 32 个。切换录音库、任务被替换、用户中止、插件停用或重启 DSH 后，请重新检查任务。ID 到期只清理恢复信息，常驻模型保持加载。
 
 ## 内存保护与手动释放
 
 在「模型管理 → 本机模型与内存」点击「查看内存与模型」，可以查看可用物理内存、系统提交余量、等待加载的任务数和模型状态。点击「释放闲置模型」会跳过加载中或正在推理的模型。再次使用时会重新加载，磁盘文件、录音和索引都保留。
 
-AI 可调用 `audio_workbench_models`，用 `{"action":"status"}` 查看状态，按需使用 `{"action":"release","model":"gemma"}`。可指定 `gemma`、`v5turbo`、`paraformer`、`nano`，或用 `idle` 释放全部闲置实例。模型可供不同会话复用。RealVoice 不因空闲时间或资源压力主动卸载这些模型。切换模型配置、停用插件和退出 DSH 会结束对应实例。短时分析进程随任务结束。此操作不管理宿主 SenseVoice、其他插件和外部 HTTP 服务。
+AI 可调用 `audio_workbench_models`，用 `{"action":"status"}` 查看状态，按需使用 `{"action":"release","model":"gemma"}`。可指定状态返回的托管模型 ID，或用 `idle` 释放全部闲置实例。模型可供不同会话复用。RealVoice 不因空闲时间或资源压力主动卸载这些模型。切换模型配置、停用插件和退出 DSH 会结束对应实例。短时分析进程随任务结束。此操作不管理宿主 SenseVoice、其他插件和外部 HTTP 服务。
 
 Linux 读取 `/proc/meminfo` 的 `MemAvailable` 作为可用物理内存。只有确认内核开启严格超额提交（`/proc/sys/vm/overcommit_memory` 为 `2`）且可读时，才同时取提交余量（`CommitLimit - Committed_AS`）；该文件不存在、不可读（例如 Android proot 返回 `EACCES`）或模式非严格时，只用 `MemAvailable`。Windows 取可用物理内存和系统提交余量中较小的值，提交余量等于系统提交上限减去已提交量；macOS 使用可用物理内存。`/proc/meminfo` 或其他主要读数仍无法读取时暂缓启动。
 
-下表为启动任务所需的最低余量，R 为预留内存 `memoryReserveMiB`，默认 4096（4 GiB）。
+下表给出任务所需的最低余量。R 是系统预留 `memoryReserveMiB`。省略此项或填 `"auto"` 时，Host 取物理总内存与可读进程内存限额中的较小值，按八分之一预留，四舍五入到 256 MiB 的整数倍，最少 768 MiB，最多 4096 MiB。总量未知或显式配置无效时按 4096 MiB 保护。
 
 | 本机操作 | 最低余量 |
 | --- | --- |
 | 已加载模型的新推理 | R + 256 MiB |
-| SenseVoice 启动、常规扫描、事件识别、声音检索和说话人分析 | R + 2048 MiB |
+| Zipformer | R + 384 MiB |
+| Piper、声音事件分类和声音特征 | R + 512 MiB |
+| CLAP、语义检索、说话人分析 | R + 768 MiB |
+| SenseVoice 启动 | R + 1024 MiB |
+| 常规扫描、MiDashengLM | R + 1536 MiB |
+| Qwen3-ASR 0.6B、1.7B | R + 2560 MiB、R + 4608 MiB |
+| LFM3-Audio-2B | R + 3072 MiB |
 | Gemma E2B、V5 Turbo、托管 FunASR、本地命令引擎和分轨启动 | R + 4096 MiB |
 | Gemma E4B QAT 启动 | R + 6144 MiB |
+| IndexTTS 2.5 | R + 8192 MiB |
 
-默认 R 为 4096 时，四档依次为 4.25 GiB、6 GiB、8 GiB 和 10 GiB。
+例如，8 GiB 内存电脑默认预留 1024 MiB。Zipformer、Piper 和 SenseVoice 分别需要 1408、1536 和 2048 MiB 可用内存。16 GiB 电脑默认预留 2048 MiB。模型列表与实际启动使用同一套估算，部分任务还会加上输入缓冲区的开销。
 
 转写前按块扫描录音，每次读取一个语音段，内存预算无需再按整段 WAV 大小增加。[自定义本机转写服务](./asr-engine.md#自定义本机转写服务)由用户自行启动和管理内存，真声不会为它申请模型启动额度。
 
 冷启动逐个放行。新排队的实时听写、语音对话和流式朗读优先，其次为转写，最后为后台分析。同级先到先运行。已开始的任务不会被新请求打断，命令行一次性引擎占用启动名额至返回。托管 Gemma、V5 Turbo 和 FunASR 选择 CPU 时再次检查系统余量；Windows 上 V5 Turbo 和托管 FunASR 的 CPU 启动检查按 R + 4 GiB 校验。
 
-整段扫描开始前、每个窗口处理前以及运行期间每 3 秒检查一次。余量低于 R + 2 GiB（默认 6 GiB）或读数失败时，正在运行的扫描暂停。未提交的窗口会在继续时重算，已提交的进度保留。待余量恢复后点击「继续扫描」，或由 AI 请求 `resume`。检查使用估算值，其他进程和模型的峰值分配仍可能使系统内存耗尽。
+整段扫描开始前、每个窗口处理前以及运行期间每 3 秒检查一次。余量低于 R + 1536 MiB或读数失败时，正在运行的扫描暂停。未提交的窗口会在继续时重算，已提交的进度保留。待余量恢复后点击「继续扫描」，或由 AI 请求 `resume`。检查使用估算值，其他进程和模型的峰值分配仍可能使系统内存耗尽。
 
-`memoryReserveMiB` 可在引导目录的 `realvoice.json` 顶层设置，范围 512 至 65536 MiB，默认 4096；当前进程的环境变量 `REALVOICE_MEMORY_RESERVE_MIB` 优先于配置文件。它只改变系统内存的准入和扫描暂停阈值，不改变各模型的内存估算值，也不影响 `cudaReserveMiB` 的显存预留。调整后新的冷启动立即按新值判断；Windows 上 V5 Turbo 和托管 FunASR 的 CPU 工作进程在下次启动或预热时也会按新阈值重新检查，并在阈值变化后重建。较低的值会让更多任务通过准入，同时减少留给系统和其他进程的余量，需要自行确认稳定性。例如可用内存 4.2 GiB 的设备设置 `memoryReserveMiB: 1024` 后，SenseVoice（需 3 GiB）可以启动，Gemma E2B（需 5 GiB）仍会等待余量恢复。
+`memoryReserveMiB` 可在引导目录的 `realvoice.json` 顶层设置，可填 512 至 65536 MiB 的整数。当前进程的有效环境变量 `REALVOICE_MEMORY_RESERVE_MIB` 优先于配置文件。它只改变系统内存的准入和扫描暂停阈值，不改变各模型的内存估算值，也不影响 `cudaReserveMiB` 的显存预留。调整后新的冷启动立即按新值判断；Windows 上 V5 Turbo 和托管 FunASR 的 CPU 工作进程在下次启动或预热时也会按新阈值重新检查，并在阈值变化后重建。较低的值会让更多任务通过准入，同时减少留给系统和其他进程的余量，需要自行确认稳定性。例如可用内存 4.2 GiB 的设备设置 `memoryReserveMiB: 1024` 后，SenseVoice（需 2 GiB）可以启动，Gemma E2B（需 5 GiB）仍会等待余量恢复。
 
 ## 显存与缓存
 
@@ -49,13 +59,13 @@ Linux 读取 `/proc/meminfo` 的 `MemAvailable` 作为可用物理内存。只�
 
 进程启动时按物理和 CUDA 可用量的较小值扣除预留和 128 MiB 的额外开销，限制 PyTorch 分配器。独立进程、驱动和其他库仍可能占用显存。Gemma 使用[单独的显存设置](./audio-understanding.md)。
 
-本机模型进程的临时文件、PyTorch、CUDA、Hugging Face 和 ModelScope 缓存按各自运行根目录放在 `cache/`。外部 FunASR 桥使用「设置 → 存储与目录 → 模型目录」下的 `modelscope/` 和 `huggingface/`。在 Windows 上可用目录联接保持原入口。迁移前应停止写入，校验文件后再切换。插件不会自行选择盘符或改写系统环境变量。
+本机模型进程的临时文件、PyTorch、CUDA、Hugging Face 和 ModelScope 缓存按各自运行根目录放在 `cache/`。外部 FunASR 桥使用「模型管理 → 语音识别 → 管理 FunASR 模型目录」下的 `modelscope/` 和 `huggingface/`。在 Windows 上可用目录联接保持原入口。迁移前应停止写入，校验文件后再切换。插件不会自行选择盘符或改写系统环境变量。
 
 ## 让 AI 配置指定模型
 
 打开「模型管理」，点击 Paraformer、Fun-ASR-Nano 或 GPT-SoVITS V5 Turbo 旁的「复制配置提示词」。将文本交给可以访问 DSH 主机文件的 AI。提示词指向[与本包同步的接入规范](../skills/realvoice-setup/SKILL.md)和[本机检查脚本](../skills/realvoice-setup/scripts/check.mjs)。插件不会自动向 AI 发送任何内容。AI 无法读取本机文件时，需提供对应版本的规范及其引用文件。
 
-「设置 → 存储与目录 → 模型目录」可指定建议位置。两个 FunASR 模型可共用一个 Python 环境，各自的配置写入 `asr.paraformer` 和 `asr.nano`。详见[识别配置](../skills/realvoice-setup/references/funasr.md)。V5 使用独立的 Python 环境与 `tts` 配置。完成检测后回到模型管理点击「重新检测」。推理进程按需加载，支持预热和手动释放。
+「模型管理 → 语音识别 → 管理 FunASR 模型目录」可指定建议位置。两个 FunASR 模型可共用一个 Python 环境，各自的配置写入 `asr.paraformer` 和 `asr.nano`。详见[识别配置](../skills/realvoice-setup/references/funasr.md)。V5 使用独立的 Python 环境与 `tts` 配置。完成检测后回到模型管理点击「重新检测」。推理进程按需加载，支持预热和手动释放。
 
 ## 本机配置文件
 
@@ -66,7 +76,7 @@ Host 先读工作台引导目录中的 `realvoice.json`。文件不存在时，�
 ```json
 {
   "version": 1,
-  "memoryReserveMiB": 4096,
+  "memoryReserveMiB": "auto",
   "root": "<本机运行环境根目录>",
   "tts": {
     "source": "src/GPT-SoVITS",
@@ -83,7 +93,7 @@ Host 先读工作台引导目录中的 `realvoice.json`。文件不存在时，�
 ```
 
 - 可以单独配置 `asr`、`tts` 或 `events`。仅配置一种不会启用另一种。语音引擎需要至少一种有效预置或在面板授权并启用的 V5 参考音色。空的 `voices` 数组允许先从面板添加候选。
-- `memoryReserveMiB` 为系统内存预留，可填 512 至 65536 的整数，默认 4096。它和 `cudaReserveMiB` 的显存预留互不影响。环境变量 `REALVOICE_MEMORY_RESERVE_MIB` 对当前进程优先于配置文件。详见上文「内存保护与手动释放」。
+- `memoryReserveMiB` 为系统内存预留，默认自动计算，也可填 512 至 65536 的整数。它和 `cudaReserveMiB` 的显存预留互不影响。环境变量 `REALVOICE_MEMORY_RESERVE_MIB` 对当前进程优先于配置文件。详见上文「内存保护与手动释放」。
 - `device` 支持 `auto`、`cuda` 和 `cpu`。先检查所选设备能运行 PyTorch。测试环境为 Windows x64、Python 3.10.11、RTX 5070 Laptop、PyTorch 和 torchaudio 2.11.0+cu128、Transformers 4.57.6、NumPy 1.26.4、soundfile 0.13.1、librosa 0.10.2。其他组合需自行验证。
 - `playback` 为 `semantic` 时，朗读按语义令牌分块合成，使用 V5 声学模型和声码器连续生成 PCM。省略时为 `sentence`，按标点分段播放。两种模式都使用 V5 Turbo。文件合成始终返回完整 WAV。预热或合成后，V5 Turbo 在空闲时保持加载。旧配置中的 `idleSeconds` 已不生效。需要腾出内存或显存时，点击「释放模型」。
 - 若分类依赖装在单独的 Python 包目录，`events.packages` 可填这个目录的相对位置。它和 `events.directory` 一样只能来自本地配置。

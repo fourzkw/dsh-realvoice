@@ -46,13 +46,21 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
 
   async function catalog() {
     const custom = await engine.describe()
-    return synthesisCatalog({ custom }).filter(item => adapters.get(item.id))
+    return synthesisCatalog({ custom }).filter(item => adapters.get(item.id)).concat(await store.registry?.catalog('tts') || [])
   }
 
   async function engineFor(provider = 'configured', refresh = false) {
     const resolve = adapters.get(provider)
-    if (!resolve) throw new TtsError('tts-bad-provider', '所选合成引擎不存在。')
-    return resolve(refresh)
+    if (resolve) return resolve(refresh)
+    const row = await store.registry?.get(provider, 'tts')
+    if (!row) throw new TtsError('tts-bad-provider', '所选合成引擎不存在。')
+    if (row.managed) return { ...await store.managed.synthesis(row.id), custom: true }
+    const tts = { mode: row.runtime, label: row.name, model: row.model,
+      ...(row.runtime === 'http'
+        ? { baseUrl: 'http://127.0.0.1:' + row.port, skipProbe: true, voices: row.voices.map(id => ({ id })) }
+        : { command: row.command, args: row.args, voices: row.voices }) }
+    const status = await createTtsEngine({ store, config: { tts } }).status(refresh)
+    return { ...status, source: 'registry', values: undefined, configFile: undefined, custom: true }
   }
 
   async function status(force = false, provider = 'configured') {
@@ -120,7 +128,11 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
         changed = true
       }
       if (changed) await saveTtsHistory(dataRoot, records)
-      return records.filter(row => !sessionId || row.sessionId === sessionId).map(publicRecord)
+      return records.filter(row => !sessionId || row.sessionId === sessionId).map(row => {
+        const result = publicRecord(row)
+        if ((row.sessionId || '') !== sessionId) result.retryable = false
+        return result
+      })
     })
   }
 
@@ -136,7 +148,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     const text = lines ? lines.map(l => l.role + '：' + l.text).join('\n') : String(input?.text ?? '').trim()
     if (!text) throw new TtsError('tts-empty', '请输入要合成的文本。', 400)
     if (!lines && text.length > maxText) throw new TtsError('tts-too-long', `文本超过 ${maxText} 字，请缩短后再试。`, 413)
-    const useDefault = (live || provider === 'v5turbo' || localSynthesis.includes(provider)) && !input.voiceId
+    const useDefault = (live || engineStatus.custom || provider === 'v5turbo' || localSynthesis.includes(provider)) && !input.voiceId
     const voiceId = lines?.[0].voiceId ?? (useDefault ? voiceData.available[0]?.id : cleanId(input?.voiceId))
     const voice = voiceData.available.find((item) => item.id === voiceId)
     if (!voice || (voice.kind === 'custom' && !voice.versionId)) {
@@ -173,6 +185,18 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
   }
 
   async function synthesize({ dataRoot, sessionId, input, signal, recovery }) {
+    if (input?.retryId !== undefined) {
+      const saved = await withHistoryLock(dataRoot, () => readTtsHistory(dataRoot))
+      const previous = saved.find(item => item.id === input.retryId && (item.sessionId || '') === sessionId)
+      if (!previous || !['failed', 'interrupted'].includes(previous.status)) {
+        throw new TtsError('recovery-stale', '找不到可重试的原任务，请刷新合成历史。', 409)
+      }
+      // Do not accept replacement text, an engine override or a permission on retry.
+      recovery = { ...recovery, previous }
+      input = { provider: previous.providerId || 'configured', text: previous.lines ? undefined : previous.text,
+        lines: previous.lines, voiceId: previous.voiceId, modelId: previous.modelId, title: previous.title,
+        speed: previous.params?.speed, gapMs: previous.params?.gapMs }
+    }
     if (!input?.provider && !input?.voiceId && !input?.lines) input = { ...input, provider: 'v5turbo' }
     if (input?.provider === 'v5turbo' && !input.voiceId && !input.lines) {
       const preset = await profile?.get()
@@ -186,9 +210,9 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       if (input.lines) throw new TtsError('bad-lines', '多角色配音请显式选择合成引擎。')
     }
     const { engineStatus, text, voice, modelId, speed, lines, provider } = await resolveVoice(input, persona)
-    if (recovery?.previous && (provider !== recovery.previous.providerId ||
-      !['command', 'v5turbo', ...localSynthesis].includes(engineStatus.mode) || engineStatus.remote ||
-      (voice.versionId || '') !== recovery.previous.voiceVersionId ||
+    if (recovery?.previous && (provider !== (recovery.previous.providerId || 'configured') ||
+      engineStatus.remote || provider === 'deepseek' || modelId !== (recovery.previous.modelId || '') ||
+      (voice.versionId || '') !== (recovery.previous.voiceVersionId || '') ||
       JSON.stringify(lines) !== JSON.stringify(recovery.previous.lines))) {
       throw new TtsError('recovery-stale', '原合成引擎或音色已变化，已停止恢复。', 409)
     }
@@ -232,7 +256,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       voiceVersionLabel: pinnedVersion ? (voice.versionLabel || '') : '',
       modelId,
       params: { speed, ...(lines ? { gapMs: Math.round(clampNumber(input?.gapMs, 0, 3000, 360)) } : {}) },
-      lines, providerId: provider,
+      lines, providerId: provider, retryable: provider !== 'deepseek' && !engineStatus.remote,
       provider: engineStatus.label || 'local-tts',
       status: 'running',
       phase: 'queued',
@@ -371,7 +395,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       status: 'ready',
       versions: [],
     }))
-    const library = ['system', 'deepseek', 'v5turbo', ...localSynthesis].includes(engineStatus.mode) ? { voices: [] } : await readVoiceLibrary(store)
+    const library = engineStatus.custom || ['system', 'deepseek', 'v5turbo', ...localSynthesis].includes(engineStatus.mode) ? { voices: [] } : await readVoiceLibrary(store)
     const mine = library.voices.flatMap((voice) => {
       const versions = voice.versions.filter((item) => item.capabilities.includes('tts'))
       // Keep empty speech profiles, but do not list entries exclusive to other capabilities.
@@ -461,6 +485,7 @@ function publicRecord(record) {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     hasAudio: record.status === 'done',
+    retryable: record.retryable === true && ['failed', 'interrupted'].includes(record.status),
   }
 }
 

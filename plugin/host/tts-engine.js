@@ -405,7 +405,7 @@ async function synthesizeHttp(config, request) {
   try {
     request.onProgress?.(0.15, 'synthesizing')
     const response = await fetch(`${config.apiBaseUrl}/audio/speech`, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       headers: { ...authHeaders(config), 'content-type': 'application/json' },
       body: JSON.stringify({
         model: request.model,
@@ -417,6 +417,10 @@ async function synthesizeHttp(config, request) {
       signal: controller.signal,
     })
     if (!response.ok) {
+      if (!config.remote) {
+        await response.body?.cancel()
+        throw new Error('本机合成服务返回 HTTP ' + response.status + '，请检查接口、模型和音色。')
+      }
       const detail = (await response.text().catch(() => '')).slice(0, 300)
       throw new Error(`合成服务返回 HTTP ${response.status}${detail ? `：${detail}` : ''}`)
     }

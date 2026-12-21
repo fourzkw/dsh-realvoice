@@ -28,9 +28,9 @@ export function createManagedModels(store, references, start, probe = freeVram) 
   }
 
   async function recognizer(id, signal, realtime = false) {
-    if (!sherpaAsr.includes(id)) throw failed()
     const entry = await requireModel(store, id)
-    return { engine: id, providerId: 'asr:' + id, name: extensions[id].name, signal,
+    if (!sherpaAsr.includes(entry.runtime)) throw failed()
+    return { engine: id, providerId: 'asr:' + id, name: entry.name, signal,
       async transcribe(wav) {
         const result = await run(entry, signal, { op: 'recognize', wav: Buffer.from(wav).toString('base64') }, realtime)
         if (typeof result.text !== 'string' || result.text.length > 40000) throw failed()
@@ -39,13 +39,13 @@ export function createManagedModels(store, references, start, probe = freeVram) 
   }
 
   async function synthesis(id, preview) {
-    if (extensions[id]?.kind !== 'tts') throw failed()
     const entry = await resolveModel(store, id)
+    if (extensions[entry.runtime || id]?.kind !== 'tts') throw failed()
     const voices = !entry.available ? [] : entry.voice ? [entry.voice] : (await references.list())
       .filter(row => row.engine === id && row.enabled)
       .map(({ id, name, language }) => ({ id, name, language, kind: 'reference', versionId: id }))
     return {
-      mode: id, engine: id, label: extensions[id].name, source: 'local', configured: entry.configured,
+      mode: entry.runtime || id, engine: id, label: entry.name || extensions[id]?.name || id, source: 'local', configured: entry.configured,
       available: entry.available && voices.length > 0, remote: false, voices, maxTextLength: 1200,
       message: entry.reason || (voices.length ? '' : '请在音色库为 IndexTTS 新建、试听并启用已授权的参考音色。'),
       speeds: [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2],
@@ -69,7 +69,7 @@ export function createManagedModels(store, references, start, probe = freeVram) 
       },
     }
   }
-  return { recognizer, synthesis, phase: pool.phase, device: pool.device, release: pool.release, dispose: pool.dispose,
+  return { recognizer, synthesis, phase: pool.phase, activeIds: pool.activeIds, device: pool.device, release: pool.release, dispose: pool.dispose,
     async prepare(id, signal) {
       if (extensions[id]?.kind === 'understanding') throw failed()
       return run(await requireModel(store, id), signal)

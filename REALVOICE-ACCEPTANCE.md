@@ -1,5 +1,15 @@
 # RealVoice · 真声验收记录
 
+## 0.29.0 工作台简化与自定义模型
+
+2026-12-22，Windows x64，DSH `0.3.0-rc.4` 独立 Web profile，Node 22.19.0，Python 3.10。从 `0.28.0` 升级到 `dsh-realvoice@0.29.0`，发布包的 SHA-256 为 `711345d891af1910d6bb0b1f13868d6955310d613032c15148364b9706e31761`。从 `plugin/` 打包，安装后 88 个文件与源码逐项一致，包含客户端入口和 8 个按需加载的模块。
+
+- `node --test --test-concurrency=1 test/*.test.mjs` 通过 262 项，无跳过。Python 的 `test/music.py` 与 `test/v5-worker.py` 分别通过 4 项和 7 项。测试覆盖内存限额、按任务预算、托管实例的独立释放、短任务重试和会话隔离、扫描恢复、兼容旧配置以及本机服务调用。
+- 测试进程未指定固定内存预留。本机约 32 GiB 内存，读到自动预留 4096 MiB。8 GiB 和 16 GiB 的自动预留在单元测试中分别为 1024 和 2048 MiB，尚未在对应容量的设备实跑。
+- Chromium 实测新增、编辑和移除本机识别服务，从设置跳转到模型目录。进入合成页时仅发起合成状态、历史和历史音频请求。快速在 V5 Turbo 与 Piper 之间切换五轮后，Piper 生成 5287 ms、22.05 kHz 的单声道语音。将两段样音加停顿后导入，Zipformer 识别出两段。点击第二段时播放器位于约 6681 ms。校对保留原文，Markdown、TXT、SRT 导出均包含改文。
+- 显式释放 Piper 与 Zipformer 成功。停用后入口消失且 Host 返回 404，重新启用返回 200。重启 DSH 后校对仍在，六个扩展模型保持未加载。
+- 自定义服务协议通过本机模拟服务验证。本轮只使用 Piper、Zipformer 的真实权重。Qwen3-ASR、IndexTTS、MiDashengLM、LFM3-Audio-2B 的真实推理、GPU 和非 Windows 设备仍待验证。
+
 ## 0.28.0 扩展模型与多推理框架
 
 2026-12-21，Windows x64，DSH `0.3.0-rc.4` 独立 Web profile，Node 22.19.0，Python 3.10。从本地 tgz 升级至 `dsh-realvoice@0.28.0`。SHA-256 为 `a171489bc3395dd36f74cbd2becef06ee16ad7c1356ec57956d1f4369f5cd027`。打包清单中的 79 个文件与实际安装目录逐项一致。
