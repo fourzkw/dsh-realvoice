@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "RealVoice",
-    "description": "Help AI understand audio in DeepSeek Harness. Ask what was said, what happened during a pause and how it lined up with video. Check the answer by playing the original clip.",
+    "description": "Help your chat model analyze complex audio and compare sounds with video frames. Replay clips by timestamp, transcribe speech, edit subtitles, narrate scripts with multiple voices or chat by voice.",
     "detail": "docs/DETAIL.md"
   }
 }
