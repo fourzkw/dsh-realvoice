@@ -199,7 +199,7 @@ test('Piper and IndexTTS use separate voices, audio output and grants', async t 
   assert.deepEqual(children.map(c => c.id), ['piper', 'indextts'])
 })
 
-test('both GGUF services use the selected server and matching projector, constrain model output and release independently', async t => {
+test('GGUF services use matching projectors, provider-specific response formats and independent lifetimes', async t => {
   const { store, root } = await fixture(t)
   const signal = AbortSignal.timeout(5000)
   for (const id of ['midasheng', 'lfm3']) {
@@ -215,6 +215,10 @@ test('both GGUF services use the selected server and matching projector, constra
         assert.equal(url, 'managed:' + id)
         const body = JSON.parse(options.body)
         assert.equal(body.messages[0].content[0].type, 'input_audio')
+        if (id === 'lfm3') {
+          assert.equal(body.response_format, undefined)
+          return Response.json({ choices: [{ message: { content: '一段持续的音调。' } }] })
+        }
         assert.equal(body.response_format.type, 'json_schema')
         return Response.json({ choices: [{ message: { content: JSON.stringify({ summary: '测试', observations: [], relisten: null }) } }] })
       }

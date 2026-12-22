@@ -63,6 +63,39 @@ test('local request uses selected WAV and a validated model request without recu
   await assert.rejects(listenToClip(profile, settings, clip, {}, AbortSignal.abort(), transport), { name: 'AbortError' })
 })
 
+test('LFM3 rejects missing answers and schema echoes without using reasoning text', async t => {
+  const { profile } = await fixture(t)
+  const settings = await profile.update({ revision: 0, understanding: 'lfm3' })
+  for (const content of ['', '   ', null, undefined, { summary: 'invalid' }, '{"summary":"简短回答","observations":[]}']) {
+    const transport = async () => Response.json({ choices: [{ finish_reason: 'length',
+      message: { content, reasoning_content: 'internal' } }] })
+    await assert.rejects(listenToClip(profile, settings, clip, { relisten: false }, signal, transport),
+      error => error.code === 'audio-empty' && !error.message.includes('internal'))
+  }
+  const read = async () => Response.json({ choices: [{ message: { content: 'A'.repeat(900) } }] })
+  assert.equal((await listenToClip(profile, settings, clip, {}, signal, read)).summary.length, 800)
+})
+
+test('LFM3 live cues still use the fixed choices and never forward free text', async t => {
+  const { profile } = await fixture(t)
+  const settings = await profile.update({ revision: 0, understanding: 'lfm3', liveSounds: true })
+  const wav = pcmToWav(new Int16Array(16000).fill(1000))
+  for (const content of ['B', 'arbitrary free text']) {
+    let request
+    const use = (_, read) => read(async (url, options) => {
+      request = JSON.parse(options.body)
+      return Response.json({ choices: [{ message: { content } }] })
+    })
+    const response = await liveCues(profile, settings, wav, signal, { use })
+    assert.equal(request.max_tokens, 8)
+    assert.equal(request.response_format, undefined)
+    assert.match(request.messages[0].content[1].text, /只输出一个字母/)
+    assert.equal(response.cues.includes('可能有音乐'), content === 'B')
+    assert.equal(!!response.warning, content !== 'B')
+    assert.doesNotMatch(JSON.stringify(response), /arbitrary free text/)
+  }
+})
+
 test('managed Gemma uses the local worker and stops before re-listening if settings change', async t => {
   const { profile } = await fixture(t)
   const settings = await profile.update({ revision: 0, understanding: 'gemma' })

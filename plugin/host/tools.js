@@ -224,7 +224,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
         modalities: { type: 'array', items: { type: 'string', enum: ['frames', 'transcript', 'measurements', 'events', 'audio', 'scene', 'understanding', 'speakers'] },
           description: '默认返回可用画面、转写、测量与事件。audio 为三种本地声音分析。speakers 提取匿名发言和重叠区间。scene 汇集上述声音证据和时间关系。understanding 包含 scene，并调用已选本机原声模型。画面需加 frames。' },
         question: { type: 'string', description: '原声模型的分析问题，最多 500 字。只描述本片要核对的声音，不传私密上下文。' },
-        relisten: { type: 'boolean', description: '仅对 understanding 生效。默认按证据差异和模型请求自动复听，最多两处、共 15 秒。设为 false 只听一次。' },
+        relisten: { type: 'boolean', description: '仅对 understanding 生效。默认按证据差异和模型请求自动复听，最多两处、共 15 秒。设为 false 只听一次。LFM3 仅返回片段摘要，始终只听一次。' },
         cursor: { type: 'string', description: '与 sourceRef 一起传，沿用上一页的时间范围、轨道和分析选项。' },
       },
       output: {

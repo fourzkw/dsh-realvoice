@@ -718,7 +718,13 @@ test('a recording can open analysis directly, with a shared player and its own m
   assert.deepEqual(opened, [recording, 'analysis'])
 
   let seeded = false
+  let analysisStatus
   const panel = await loadPanel(value => {
+    if (value === null && analysisStatus) {
+      const status = analysisStatus
+      analysisStatus = undefined
+      return status
+    }
     if (seeded || !Array.isArray(value)) return value
     seeded = true
     return [recording]
@@ -732,6 +738,12 @@ test('a recording can open analysis directly, with a shared player and its own m
   assert.notEqual(analysis.props.configure, props.onConfigureEngine)
   assert.equal(analysis.props.review.query, '提示音')
   assert.equal(analysis.props.review.duration, '15')
+  analysisStatus = { configured: true, model: 'LFM3-Audio-2B', summaryOnly: true }
+  const summaryView = analysis.type(analysis.props)
+  assert.match(collectText(summaryView).join(' '), /LFM3-Audio-2B 只返回片段摘要.*本机原声分析/)
+  assert.equal(findComponent(summaryView, 'VoiceToggle').length, 0)
+  analysisStatus = { configured: true, model: 'Gemma 4' }
+  assert.equal(findComponent(analysis.type(analysis.props), 'VoiceToggle')[0].props.label, '自动复听核对')
   const levels = review.type({ ...props, review: { tab: 'level' } })
   assert.equal(findComponent(levels, 'AudioInsights')[0].props.seekTo, props.seekTo)
 })

@@ -232,7 +232,7 @@ window.__ModuleLoader__.load({
           finally { if (!controller.signal.aborted) setBusy(false) }
         }
         const view = mode => run({ action: 'view', startMs, endMs, listen: mode === 'listen', scene: mode === 'scene', speakers: mode === 'speakers',
-          question: query, relisten, revision: status.revision })
+          question: query, relisten: !status.summaryOnly && relisten, revision: status.revision })
         const search = (method, cursor = 0) => run({ action: 'search', method, cursor, query })
         const cue = (ms, title, key) => h('button', { type: 'button', key, onClick: () => seekTo(ms),
           style: { ...styles.linkButton, display: 'block', fontSize: 12, textAlign: 'left', lineHeight: 1.7,
@@ -250,9 +250,10 @@ window.__ModuleLoader__.load({
               'aria-label': '分析问题或检索词', maxLength: 240, value: query, disabled: busy,
               placeholder: '提问或查找，例如「哪里有两人同时说话」', onChange: e => { onReview({ query: e.target.value }); setResult(null) } }),
             h('div', { style: styles.fieldHint }, '综合测量、转写和可用的分类与分段。没有已保存转写时，在本机识别所选片段。'),
-            status.configured ? h(VoiceToggle, { value: relisten, label: '自动复听核对', disabled: busy,
+            status.configured && !status.summaryOnly ? h(VoiceToggle, { value: relisten, label: '自动复听核对', disabled: busy,
               hint: '根据证据差异或模型请求，最多复听两处，合计不超过 15 秒。',
-              onChange: relisten => onReview({ relisten }) }) : h('div', { style: styles.fieldHint }, status.reason),
+              onChange: relisten => onReview({ relisten }) }) : h('div', { style: styles.fieldHint },
+              status.configured ? status.model + ' 只返回片段摘要，不自动复听。可缩短片段再提问。' : status.reason),
             h('div', { style: { ...styles.buttonRow, flexWrap: 'wrap', margin: '8px 0' } },
               status.configured ? action('本机原声分析', () => view('listen')) : null,
               action('本机证据分析', () => view('scene')),

@@ -10,9 +10,11 @@
 | --- | --- |
 | 关闭 | 保留原有转写、波形测量、分类和画面。可独立使用已配置的说话人模型和检索。 |
 | Gemma 4 · 本机 | 首次分析时启动本机 llama-server，使用独立随机访问密钥和回环端口。空闲时保持加载。用户和 AI 可按需释放闲置模型。切换模型、调整其设备配置或停用插件也会结束原实例。 |
+| MiDashengLM | 使用配套的本机服务和音频投影，支持带时间标记的声音描述与自动复听。 |
+| LFM3-Audio-2B | 每次提问只分析一次，返回片段摘要。模型可能用英文回答。需要核对细节时，可缩短片段再提问。 |
 | 自定义本机音频服务 | 用户启动服务并填写端口、模型名。使用 `http://127.0.0.1:<端口>/v1/chat/completions`，消息包含 `input_audio`（base64 WAV）和文字。只连接本机，禁止重定向。请选择可信、能处理音频并返回 JSON 的服务。 |
 
-每个引擎收到的声音均为选定轨道的 16 kHz 单声道 PCM16 WAV。原声分析时默认开启「自动复听核对」，可在开始前关闭。遇到缺少对应标记的声音、重叠发言、分类候选或模型请求，Host 最多复听两处，合计不超过 15 秒，只在所选片段内取样。数字静音不交给原声模型。自定义服务的后续处理由该服务决定。会话使用的文字、描述和画面会进入会话模型上下文。
+每个引擎收到的声音均为选定轨道的 16 kHz 单声道 PCM16 WAV。支持时间标记的模型默认开启「自动复听核对」，可在开始前关闭。遇到缺少对应标记的声音、重叠发言、分类候选或模型请求，Host 最多复听两处，合计不超过 15 秒，只在所选片段内取样。数字静音不交给原声模型。自定义服务的后续处理由该服务决定。会话使用的文字、描述和画面会进入会话模型上下文。
 
 ## 控制 Gemma 显存
 
@@ -91,7 +93,7 @@ Host 在加载前分别读取 NVIDIA 物理显存余量和 llama.cpp 的 CUDA �
 ## 会话工具
 
 1. 用 `audio_workbench_read` 的 `metadata` 检查 `capabilities.analysis`，取回 `sourceRef`。其中 `configured` 表示具备配置，不保证外部服务已启动。
-2. 用 `audio_workbench_view` 指定毫秒范围和 `modalities`。用 `["scene"]` 获取本机证据，或用 `["understanding","frames"]` 加上原声问答与可用画面。原声理解使用「模型管理」选定的本机模型。可选 `question` 最多 500 字。`relisten: false` 禁止追加复听。先读 `scene.summary`、`timeline`、`relations`、`conflicts`，再对照 `understanding.reviews`。原声引擎返回的相对时间会转换到原片时间。DSH 会话模型仍接收文字与图片。
+2. 用 `audio_workbench_view` 指定毫秒范围和 `modalities`。用 `["scene"]` 获取本机证据，或用 `["understanding","frames"]` 加上原声问答与可用画面。原声理解使用「模型管理」选定的本机模型。可选 `question` 最多 500 字。`relisten: false` 禁止追加复听。先读 `scene.summary`、`timeline`、`relations`、`conflicts`，再对照 `understanding.reviews`。原声引擎返回的相对时间会转换到原片时间。LFM3 只返回 `summary`，不提供事件时间标记，`observations` 和 `reviews` 均为空数组。即使设置 `relisten: true`，也不会追加请求。声学测量仍可在时间轴上查看。DSH 会话模型仍接收文字与图片。
 3. `soundFrames` 列出声音时间附近实际抽到的帧位置。要判断先后，在附近缩短范围并提高 `fps` 重新查看。没有对应帧时不推断画面。发言编号和重叠范围在 `speakers` 中，已保存的转写可关联段落 ID。
 4. 用 `audio_workbench_read` 的 `search` 传 `sourceRef`、`query` 及 `method`（`keyword` 或 `semantic`）。每页最多扫描 512 条，返回最相关的 8 条，可将 `limit` 提高至 20。按 `nextCursor` 继续，跨页比较时自行合并。基于已完成的转写和当前会话本次运行已查看的声音线索，未分析片段不代表没有声音。最多保留 8 个来源和音轨组合，每组 4096 条临时线索、1024 个向量。录音校对或重转写后按新修订号重建。重启后仅从已保存转写恢复。
 
