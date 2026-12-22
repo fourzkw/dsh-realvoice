@@ -38,6 +38,10 @@ node $script qwen3-asr --root $root --bootstrap $boot --install --commit
 
 三个模型由 ONNX Runtime 按配置的线程数执行推理，限制每个子进程内额外的 BLAS 线程池，减少内存提交量。三个模型共用 `$root/sherpa` 中的 Python 3.10 虚拟环境，使用 sherpa-onnx 2.0.4、NumPy 2.2.6。需要 curl 与 tar。脚本从 sherpa-onnx 官方发行页获取指定压缩包并校验 SHA-256。网络不稳定时可先下载 [Zipformer 中文包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01.tar.bz2)、[Piper 中文包](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-zh_CN-xiao_ya-medium.tar.bz2) 或 [Qwen3-ASR 0.6B 包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2)，在对应命令后附加 `--archive (Resolve-Path './文件名.tar.bz2').Path`。离线准备 Python 依赖需要本机已有 uv 缓存或可用的本地软件源。
 
+Windows 上如果 `uv` 无法检查 PATH 中的 Python，脚本会改用 uv 托管的 Python 3.10 重试一次。已设置 `UV_PYTHON_PREFERENCE`、`UV_MANAGED_PYTHON` 或 `UV_NO_MANAGED_PYTHON` 时沿用你的选择。离线安装请提前准备对应的解释器。若 WindowsApps 别名或失效的 Python 启动器阻塞探测，也可以在当前终端设置 `UV_PYTHON_PREFERENCE=only-managed` 后重试。
+
+校验成功后，`tar` 从标准输入读取压缩包，避免 Git Bash 把盘符识别为远程主机。`--archive` 可以指向另一块磁盘。解压位置始终为 `--root` 指定的目录。
+
 使用按停顿分段的录音时间戳，单段最长 28 秒。Zipformer 使用中文模型，Qwen3-ASR 自动判断语言。已准备其他 Piper 音色时，使用适配 sherpa-onnx 的 VITS 目录，保留模型、`tokens.txt`、词典或 `espeak-ng-data`，数字和日期规则按文件存在情况启用。每个配置一次选择一个 Piper 声音。
 
 ### IndexTTS 2.5

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Explicit, user-invoked provisioning. The Host never calls this script.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, promises as fs } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { extensions, extensionIds } from '../../../host/model-catalog.js'
 import { isFile, localEnv, runtimeFromConfig } from '../../../host/local-runtime.js'
 import { resolveModel } from '../../../host/model-files.js'
+import { createSherpaVenv, extractSherpaArchive } from './sherpa-install.mjs'
 
 const win = process.platform === 'win32'
 const python = win ? 'Scripts/python.exe' : 'bin/python'
@@ -43,7 +44,7 @@ async function install(root, id, archive) {
   if (archives[id]) {
     const [name, sha256] = archives[id]
     const py = path.join(root, 'sherpa', python)
-    if (!await isFile(py)) local('uv', 'venv', '--python', '3.10', 'sherpa')
+    if (!await isFile(py)) createSherpaVenv(root)
     local('uv', 'pip', 'install', '--python', py, 'sherpa-onnx==2.0.4', 'numpy==2.2.6')
     const file = archive || path.join(root, name + '.tar.bz2')
     if (!archive && !await isFile(file)) {
@@ -52,11 +53,7 @@ async function install(root, id, archive) {
         'https://github.com/k2-fsa/sherpa-onnx/releases/download/' + tag + '/' + name + '.tar.bz2')
       await fs.rename(file + '.part', file)
     }
-    const hash = createHash('sha256')
-    for await (const chunk of createReadStream(file)) hash.update(chunk)
-    if (hash.digest('hex') !== sha256) fail('发布包校验失败，未解压。请重新获取官方完整文件。')
-    local('tar', '-xjf', file)
-    return
+    return extractSherpaArchive(root, file, sha256)
   }
   if (id === 'indextts') {
     const dir = path.join(root, 'index-tts')
