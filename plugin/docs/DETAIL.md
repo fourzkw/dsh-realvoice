@@ -1,8 +1,10 @@
 # RealVoice for DeepSeek Harness
 
-**RealVoice helps AI understand audio in DeepSeek Harness.** Attach a recording to a chat and ask, “What can you hear in the pause between those two sentences?” RealVoice lines up the transcript, changes in volume, short sounds and steady tones. The assistant can use their timing to explain what happened. Click a timestamp to check the recording yourself.
+**RealVoice helps models in DeepSeek Harness (DSH) analyze complex audio and use sound to interpret video.**
 
-For video, the assistant can compare sounds with sampled frames. You can also review subtitles, narrate a script or talk to the assistant by voice. The controls use Chinese labels.
+Attach a recording and ask, “How many tones sounded between those two sentences?” RealVoice lines up the transcript, volume changes and tones on a timeline. For video, it can sample extra frames around a sound so a model that accepts images can check what happened on screen. Click a timestamp to replay the clip.
+
+The workbench also supports speech-to-text, text-to-speech, subtitle editing, multi-speaker voiceovers and voice chat. The controls use Chinese labels.
 
 ## Choose a model for your hardware
 
@@ -69,7 +71,7 @@ In **语音交互**, turn on **启动时自动预热** under a supported engine.
 
 Under **原声理解**, select an installed Gemma 4 model (E2B, E2B QAT or E4B QAT). The default VRAM budget is 3072 MiB with 1024 MiB kept free. Choose **仅用 CPU** to disable GPU use for Gemma. The budget is a target and other applications can change available memory. Managed ASR and synthesis can also select a device at startup. **模型管理** shows the device after loading. Temporary media stays under the workbench bootstrap directory and model caches stay with their respective runtimes.
 
-Under **模型管理 → 原声理解**, choose local Gemma 4 E2B or a custom loopback audio service. The optional local audio model is off by default. Open **回听与校对 → 原声分析与检索** to analyze 5–60 seconds from the playhead, compare measured events and anonymous turns on a timeline, or search edited transcripts and previously reviewed sounds. Choose **本机证据分析** to review evidence with the audio model off. When you run **本机原声分析**, missing event markers or a model request can trigger up to two shorter checks totaling at most 15 seconds. Turn off **自动复听核对** to skip them. Semantic search and speaker diarization use separate offline models. See [setup and data handling](./audio-understanding.md). Labels are local to one clip. Treat descriptions as estimates and check playback.
+Under **模型管理 → 原声理解**, choose local Gemma 4 E2B or a custom loopback audio service. The optional local audio model is off by default. Open **回听与校对 → 原声分析与检索** to analyze 5–60 seconds from the playhead, compare measured events and anonymous turns on a timeline, or search edited transcripts and previously reviewed sounds. Choose **本机证据分析** to review evidence with the audio model off. With **本机原声分析**, LFM3 returns a clip summary in one pass. For models that provide timestamps, missing event markers or a model request can trigger up to two shorter checks totaling at most 15 seconds. Turn off **自动复听核对** to skip them. Semantic search and speaker diarization use separate offline models. See [setup and data handling](./audio-understanding.md). Labels are local to one clip. Treat descriptions as estimates and check playback.
 
 Choose **整段扫描与原声检索** to scan a track in overlapping windows. Resume from the last committed window after a pause or restart. The local index links anonymous turns across windows, supports sound examples and text prompts, and records tempo and music changes. Vocal masking estimates are optional. Preview or save separate vocal and backing tracks for up to 30 seconds. Clear the local index from the same panel. Video attachments can use sound-triggered frame sampling in chat. See [components and storage](./audio-understanding.md).
 

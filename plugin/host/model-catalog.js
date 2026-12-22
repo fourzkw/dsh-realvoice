@@ -12,7 +12,7 @@ export const extensions = Object.freeze({
   midasheng: { name: 'MiDashengLM 0.6B', kind: 'understanding', framework: 'MiDasheng llama.cpp', ram: 1536,
     description: '轻量原声描述，需要专用服务器和投影文件。' },
   lfm3: { name: 'LFM3-Audio-2B', kind: 'understanding', framework: 'llama.cpp', ram: 3072,
-    description: '本机原声问答与声音事件复听。' },
+    summaryOnly: true, description: '本机原声问答，返回片段摘要，不自动复听。' },
 })
 
 export const extensionIds = Object.keys(extensions)

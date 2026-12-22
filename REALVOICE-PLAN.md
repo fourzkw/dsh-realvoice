@@ -1,6 +1,13 @@
 # RealVoice · 真声 实施记录与后续计划
 
-2026-12-22 · `dsh-realvoice@0.29.0` · Windows x64 · DSH `0.3.0-rc.4`
+2026-12-22 · `dsh-realvoice@0.29.1` · Windows x64 · DSH `0.3.0-rc.4`
+
+## 0.29.1 原声问答与 Windows 模型安装
+
+| 问题 | 已实现 | 验收重点 |
+| --- | --- | --- |
+| [#10](https://github.com/fourzkw/dsh-realvoice/issues/10) | LFM3 使用单次自然语言问答，保留独立测量 | 空答复、占位内容、通话分类和其他引擎的复听行为 |
+| [#11](https://github.com/fourzkw/dsh-realvoice/issues/11) | Windows 上处理失效的 Python 启动器，校验归档后从标准输入解压 | 显式 uv 偏好、跨盘路径、错误归档和已有配置保护 |
 
 ## 0.29.0 工作台简化与自定义模型
 

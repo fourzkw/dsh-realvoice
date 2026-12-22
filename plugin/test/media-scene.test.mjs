@@ -82,6 +82,34 @@ test('review follows missing evidence even with no model request, groups close t
   assert.equal((await index.search({ sourceRef: 'r' }, 0, { query: '发言间隙' })).hits[0].startMs, 13997)
 })
 
+test('LFM3 asks once in plain language and keeps measured tones without reporting missing model markers', async () => {
+  const { clip, details } = fixture()
+  const sent = []
+  const question = '停顿里能听到什么？'
+  const read = async (url, options) => {
+    sent.push({ url, body: JSON.parse(options.body) })
+    return Response.json({ choices: [{ message: { content: '  两声提示音。\n先高后低。  ', reasoning_content: 'internal' } }] })
+  }
+  const understanding = await listenToClip(profile, { ...settings, understanding: 'lfm3' }, clip,
+    { question, relisten: true, evidence: details }, signal, read)
+  assert.equal(sent.length, 1)
+  const [{ url, body }] = sent
+  assert.equal(url, 'managed:lfm3')
+  assert.equal(body.response_format, undefined)
+  const [audio, prompt] = body.messages[0].content
+  assert.deepEqual(Buffer.from(audio.input_audio.data, 'base64').subarray(44), clip.pcm)
+  assert.ok(prompt.text.includes(question))
+  assert.doesNotMatch(prompt.text, /简短回答|声音描述|observations|relisten|前一句|后一句|880|660/)
+  assert.deepEqual([understanding.startMs, understanding.endMs], [clip.startMs, clip.endMs])
+  assert.equal(understanding.summary, '两声提示音。 先高后低。')
+  assert.deepEqual(understanding.observations, [])
+  assert.deepEqual(understanding.reviews, [])
+  const scene = buildScene(clip, { ...details, understanding })
+  assert.deepEqual(scene.conflicts, [])
+  assert.deepEqual(scene.relations[0].sounds, [14200, 14900])
+  assert.match(scene.summary, /880、660 Hz/)
+})
+
 test('managed review constrains output and checks unexpected speech inside a detected gap', async () => {
   const { clip, details } = fixture()
   for (const engine of ['gemma', 'local']) {

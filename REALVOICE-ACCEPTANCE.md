@@ -1,5 +1,15 @@
 # RealVoice · 真声验收记录
 
+## 0.29.1 原声问答与 Windows 模型安装
+
+2026-12-22，Windows x64，DSH `0.3.0-rc.4` 独立 Web 配置，Node 22.19.0，Python 3.10。从 `0.29.0` 升级到 `dsh-realvoice@0.29.1`，安装目录中的 89 个打包文件均与源码逐字节一致。发布包的 SHA-256 为 `6d32204745e431e88413eb1c0ee5c55608fbf81c0f320217a4b570be2663bf7c`。
+
+- 在 `plugin/` 运行 `node --test --test-concurrency=1 test/*.test.mjs`，268 项通过，无跳过。仅测试进程将内存预留设为 512 MiB。Python 的 `test/music.py` 和 `test/v5-worker.py` 分别通过 4 项和 7 项。npm 打包和发布预检通过。
+- 使用合成音调和模拟服务验证 [#10](https://github.com/fourzkw/dsh-realvoice/issues/10)。LFM3 片段问答仅发一次请求，空答复和模板占位触发报错。时间轴保留两个音调，不再因缺少模型标记报告分歧。实时通话仍使用固定类别。
+- 在 [#11](https://github.com/fourzkw/dsh-realvoice/issues/11) 的 Windows 安装验证中，临时 PATH 中的无效 Python 启动器触发 uv 0.11.9 改用托管 Python 3.10，Zipformer 安装成功。Git Bash 的 GNU tar 1.35 可读取默认位置的 Zipformer 和跨盘指定的 Piper 归档。Qwen3-ASR 收到错误压缩包时拒绝解压，原配置未变。
+- 升级后保留旧录音的校对稿，六个扩展模型均未自动加载。新版 Piper 合成 5319 ms、22.05 kHz 的语音。导入合成样音后 Zipformer 识别出两段，点击第二段时播放器位于约 6800 ms。校对保留原文，SRT、Markdown、TXT 均含改文，重启后校对仍在。停用后入口消失，Host 返回 404。
+- 未在本机使用 LFM3 或 Qwen3-ASR 的真实权重进行推理。LFM3 的答复语言、质量与 CPU 时延仍待实测。
+
 ## 0.29.0 工作台简化与自定义模型
 
 2026-12-22，Windows x64，DSH `0.3.0-rc.4` 独立 Web profile，Node 22.19.0，Python 3.10。从 `0.28.0` 升级到 `dsh-realvoice@0.29.0`，发布包的 SHA-256 为 `711345d891af1910d6bb0b1f13868d6955310d613032c15148364b9706e31761`。从 `plugin/` 打包，安装后 88 个文件与源码逐项一致，包含客户端入口和 8 个按需加载的模块。
