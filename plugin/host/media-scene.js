@@ -1,3 +1,5 @@
+import { extensions } from './model-catalog.js'
+
 // Scene evidence uses absolute source milliseconds. Never infer a speaker's
 // intention, a physical source or a causal link from temporal proximity.
 const intersects = (a, b) => a.startMs < b.endMs && b.startMs < a.endMs
@@ -106,7 +108,7 @@ function matches(event, model) {
 }
 
 function conflicts(clip, details, model) {
-  if (!model) return []
+  if (!model || extensions[model.provider]?.summaryOnly) return []
   const { measurements, events, speakers } = details
   const issues = []
   function add(row, kind, source, text) {
