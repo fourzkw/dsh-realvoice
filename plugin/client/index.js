@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
 
     const API = '/api/audio-workbench'
-    const VERSION = '0.29.0'
+    const VERSION = '0.29.1'
     const SAMPLE_RATE = 16000
     const MAX_IMPORT_BYTES = 500 * 1024 * 1024
     const MAX_RECORDING_MS = 4 * 60 * 60 * 1000
