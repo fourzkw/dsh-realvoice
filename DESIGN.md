@@ -1,6 +1,11 @@
 # RealVoice · 真声
 
-更新于 2026-12-22。`dsh-realvoice@0.29.0` 面向 Windows x64、DeepSeek Harness `0.3.0-rc.4`。详见[使用说明](./plugin/docs/DETAIL.zh.md)、[实施计划](./REALVOICE-PLAN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)。
+更新于 2026-12-22。`dsh-realvoice@0.29.1` 面向 Windows x64、DeepSeek Harness `0.3.0-rc.4`。详见[使用说明](./plugin/docs/DETAIL.zh.md)、[实施计划](./REALVOICE-PLAN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)。
+
+## 0.29.1 原声问答与 Windows 模型安装
+
+- LFM3 的片段问答只发一次自然语言请求，将最终答复作为 `summary`。空答复和模板占位均提示重试。`observations` 和 `reviews` 为空数组，保留声学测量与时间轴，跳过依赖模型时间标记的差异比对和复听。实时通话仍只接收固定类别。
+- Zipformer、Qwen3-ASR 和 Piper 共用[安装脚本](./plugin/skills/realvoice-setup/scripts/models.mjs)。Windows 上若 uv 无法检查 Python 且用户未指定解释器偏好，改用托管 Python 3.10 重试一次。校验成功后，tar 从同一文件描述符读取归档，解压到指定模型根目录。
 
 ## 0.29.0 工作台简化与自定义模型
 
@@ -15,7 +20,7 @@
 
 - Zipformer、Qwen3-ASR、Piper 共用 sherpa-onnx 环境，各有独立进程。识别沿用录音分段、时间戳、版本与校对规则，也可用于本机听写和语音对话输入。
 - Piper 和 IndexTTS 2.5 接入合成任务及历史。IndexTTS 使用独立的 PyTorch 环境和按引擎授权的参考音色。原生朗读与实时对话输出沿用已有设置。
-- MiDashengLM 与 LFM3-Audio-2B 使用各自的 llama.cpp 服务端与匹配的音频投影，在回环地址运行。用户选用后才可预热和处理原声。LFM3 的片段问答只发一次自然语言请求，将最终答复作为 `summary`，`observations` 和 `reviews` 为空数组。保留测量与时间轴，跳过基于模型时间标记的差异比对和自动复听。实时通话仍只接收固定类别。
+- MiDashengLM 与 LFM3-Audio-2B 使用各自的 llama.cpp 服务端与匹配的音频投影，在回环地址运行。用户选用后才可预热和处理原声。
 - 只查询目录和硬件不会启动模型。根据物理可用内存、提交余量、预留、显存、线程数和文件就绪情况分组推荐，不自动改选。按需预热、复用与释放，共用冷启动队列。加载或推理失败时保留错误，不隐式切换到其他模型。
 
 ## 0.26.0 页面架构
