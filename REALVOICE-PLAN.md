@@ -1,6 +1,10 @@
 # RealVoice · 真声 实施记录与后续计划
 
-2026-12-22 · `dsh-realvoice@0.29.1` · Windows x64 · DSH `0.3.0-rc.4`
+2026-12-28 · `dsh-realvoice@0.29.2` · Windows x64 · DSH `0.3.0-rc.4` / `0.4.0-rc.1`
+
+## 0.29.2 DSH 0.4.0-rc.1 兼容性
+
+已新增独立宿主兼容性 smoke test，验证新版 Host 与原生语音服务。保留既有 0.3 系列接口；不合入尚在开发的翻唱功能。实测范围及限制见[验收记录](./REALVOICE-ACCEPTANCE.md)。
 
 ## 0.29.1 原声问答与 Windows 模型安装
 
