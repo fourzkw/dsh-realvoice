@@ -12,6 +12,10 @@ Open **模型管理** to check memory, installation status and recommendations. 
 
 Use **模型管理 → 添加本机服务** to register one or more compatible local services for file transcription, WAV synthesis or audio analysis. Each entry has its own ID and uses a fixed endpoint on `127.0.0.1`. Select the model on the corresponding task page. **编辑登记** edits or removes the registration. The service process remains under your control. You can retry a failed local transcription on its recording page or a failed local synthesis from its history card.
 
+## Host compatibility
+
+RealVoice 0.29.2 was checked on Windows x64 with an isolated DSH 0.4.0-rc.1 Web profile. The 0.3.0-rc.4 acceptance record remains applicable to earlier releases. Native dictation and read-aloud require their DSH bundles to be enabled. This is not a claim of testing every platform, model or final 0.4.0 build.
+
 ## First use
 
 Open **语音工作台** in the left navigation. Look under **更多** if the entry is unpinned. You can use the workbench without opening a chat. Under **语音交互**, read-aloud and dictation initially follow DSH.
