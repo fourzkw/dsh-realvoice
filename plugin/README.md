@@ -24,7 +24,7 @@
 dsh plugin --profile web add dsh-realvoice
 ```
 
-重启该配置，在左侧导航或「更多」中打开 **语音工作台**。会话右侧栏也提供 **RealVoice · 真声** 入口。
+重启该配置，在左侧导航或「更多」中打开 **语音工作台**。会话右侧栏也提供 **RealVoice · 真声** 入口。0.29.2 已在 Windows x64 的 DSH `0.4.0-rc.1` 独立 Web 配置验证，原生听写和朗读入口仍需启用相应 DSH 官方插件。[验收范围](https://github.com/fourzkw/dsh-realvoice/blob/main/REALVOICE-ACCEPTANCE.md#0292-dsh-040-rc1-兼容性)。
 
 ## 在会话里分析复杂音频和视频
 

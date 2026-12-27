@@ -1,6 +1,11 @@
 # RealVoice · 真声
 
-更新于 2026-12-22。`dsh-realvoice@0.29.1` 面向 Windows x64、DeepSeek Harness `0.3.0-rc.4`。详见[使用说明](./plugin/docs/DETAIL.zh.md)、[实施计划](./REALVOICE-PLAN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)。
+更新于 2026-12-28。`dsh-realvoice@0.29.2` 保留 `0.3.0-rc.4` 基线，新增 Windows x64、DSH `0.4.0-rc.1` 独立 Web 兼容性验收。详见[使用说明](./plugin/docs/DETAIL.zh.md)、[实施计划](./REALVOICE-PLAN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)。
+
+## 0.29.2 DSH 0.4.0-rc.1 兼容性
+
+- 插件继续通过宿主 `ctx.tools.register` 注册会话工具，不直接挂载已移除的工具展示选择器。原生语音服务及客户端插槽保持原有接口，无需迁移录音、音色或模型库，也不新增版本上界。
+- 新增隔离宿主 smoke test：真实 HTTP 路由、原生听写选择与恢复、模拟本机转写、按时间回听、校对、三种导出及 Windows 系统 TTS。只在显式指定的空白录音库使用合成素材；不调用云端服务。0.4.0 正式版及其他平台需分别验证。
 
 ## 0.29.1 原声问答与 Windows 模型安装
 

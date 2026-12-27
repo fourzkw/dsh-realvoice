@@ -62,7 +62,7 @@ dsh plugin --profile web add dsh-realvoice
 
 重启该配置后，在左侧导航或「更多」中打开 **语音工作台**。在会话里，也可以从右侧栏打开 **RealVoice · 真声**。
 
-工作台无需先开会话。两个入口共用资料库，聊天附件要在来源会话里导入。已在 Windows x64、DSH `0.3.0-rc.4` 的独立 Web 配置验证 [npm 安装包](https://www.npmjs.com/package/dsh-realvoice)。Linux（含 Android proot）按 `/proc/meminfo` 的 `MemAvailable` 估算内存余量。系统预留随机器内存自动调整，范围为 768 至 4096 MiB。可在 `realvoice.json` 中用 `memoryReserveMiB` 指定固定值。详见[内存保护与手动释放](./plugin/docs/realvoice-runtime.md#内存保护与手动释放)。
+工作台无需先开会话。两个入口共用资料库，聊天附件要在来源会话里导入。已在 Windows x64、DSH `0.3.0-rc.4` 与 `0.4.0-rc.1` 的独立 Web 配置验证工作台；0.29.2 保留原有工具、语音服务及数据接口，未增加宿主版本上界。详见[兼容性验收](./REALVOICE-ACCEPTANCE.md#0292-dsh-040-rc1-兼容性)和 [npm 安装包](https://www.npmjs.com/package/dsh-realvoice)。Linux（含 Android proot）按 `/proc/meminfo` 的 `MemAvailable` 估算内存余量。系统预留随机器内存自动调整，范围为 768 至 4096 MiB。可在 `realvoice.json` 中用 `memoryReserveMiB` 指定固定值。详见[内存保护与手动释放](./plugin/docs/realvoice-runtime.md#内存保护与手动释放)。
 
 从 **0.29.0** 起，可在「模型管理 → 添加本机服务」登记多个转写、合成或原声理解模型。已安装的本机服务可以按用途直接选用。Host 配置文件还可增加兼容的命令桥或 sherpa-onnx 实例。详见[登记自己的模型](./plugin/docs/model-runtimes.md#登记自己的模型)。
 

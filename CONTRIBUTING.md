@@ -40,6 +40,19 @@ npm pack --dry-run
 
 入口或打包范围变更还需在独立 DSH profile 中验证安装、侧栏和停用，记录 `dsh --version`。纯文档改动在本地核对内容和相对链接即可。提交前检查差异，不包含用户音频、转写内容、模型、缓存或凭证。
 
+## DSH 宿主兼容性复测
+
+在 Windows 上，用一个全新的 `DSH_HOME` 和独立 Web profile（不要使用日常配置）启动目标 DSH 版本。安装待测 tgz，启用与宿主版本一致的官方语音输入和朗读 bundle。用 `--no-open --host 127.0.0.1 --port 0` 启动 Web，取终端打印的本机登录链接；不要把链接或令牌提交到仓库。
+
+在另一个终端中设置 `REALVOICE_TEST_URL` 为该本机链接，`REALVOICE_TEST_ROOT` 为这个独立 DSH_HOME 下实际的 `audio-workbench` 绝对目录，然后运行：
+
+```sh
+cd plugin
+node test/dsh-compat-smoke.mjs
+```
+
+脚本要求空白录音库、默认原生语音选择与未配置的本机 ASR；只使用合成样例和回环模拟 ASR。在 Windows 另验证系统 TTS。完成后还原测试设置、删除本次录音及合成样例。它不等同于完整模型准确度或浏览器界面测试；还需从全局入口与会话右栏打开工作台，并在卸载后检查健康路由不再响应。
+
 ## 发布与紧急修复
 
 1. 在 `develop` 核对待发布的改动、[插件版本](./plugin/package.json)和验证结果，提交 `develop → main` 的发布 PR。长期分支之间选择 **Create a merge commit**，保留共同历史。
