@@ -10,6 +10,10 @@
 - 发布后从公共仓库回读版本和标签，校验下载压缩包的 SHA-256 及 npm 完整性值。使用空缓存安装 `dsh-realvoice@latest`，所有文件与发行源码一致。`realvoice --version` 返回 1.0.0，`doctor` 识别 FFmpeg、FFprobe 和 SQLite。通过 stdio 初始化 MCP，列出 16 个工具，调用 `realvoice_status` 返回 1.0.0。
 - 本轮未在 DSH Desktop、Claude Code、macOS 或 Linux 重跑端到端验收，未对真实歌声音质或所有可选模型重新评测。模型实测范围见下方各开发版记录。
 
+### 发布后的源码兼容性修复
+
+同步 1.0.0 源码时，Ubuntu 24.04 的 FFmpeg 6.1.1 在六个开启空间混响的用例中报错。仓库中的实现会查询当前 FFmpeg 的 `afir` 参数，优先用 `irnorm`，旧版仅支持 `gtype` 时使用该选项。补充了两种参数同时存在及缺少滤镜时的测试。已发布的 npm 1.0.0 不含这项修复。
+
 ### 安装和升级命令复测
 
 在 Windows x64、Node.js 22.19.0 和 DSH 0.4.0-rc.1 上，分别验证[安装指南](./INSTALL.md)中的新装与升级命令。使用公共 npm 包、独立安装目录、空白测试库和四个隔离的 DSH Web 配置。

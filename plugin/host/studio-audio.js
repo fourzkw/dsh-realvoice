@@ -132,6 +132,24 @@ async function headroom(codec, inputs, filters, balance, signal) {
   return Math.min(0, loudness, Number.isFinite(peak) ? -1.6 - peak : 0)
 }
 
+// FFmpeg 6 uses gtype. Newer builds may still list it but only honor irnorm.
+export function afirNormalization(help) {
+  if (/^\s*irnorm\s+</m.test(help)) return 'irnorm=-1'
+  if (/^\s*gtype\s+</m.test(help)) return 'gtype=-1'
+  fail('reverb', '当前 FFmpeg 不支持所需的 afir 混响参数，请更新 FFmpeg 或关闭空间混响。', 503)
+}
+
+const afirOptions = new Map()
+async function roomNormalization(codec, signal) {
+  const command = codec.ffmpegCommand || 'ffmpeg'
+  if (!afirOptions.has(command)) {
+    const { data } = await runLimited(command, ['-hide_banner', '-h', 'filter=afir'],
+      { limit: 65536, timeout: 5000, signal })
+    afirOptions.set(command, afirNormalization(data.toString('utf8')))
+  }
+  return afirOptions.get(command)
+}
+
 export async function mix(codec, vocal, bed, output, settings, range, signal, secondary, guide) {
   const { rate, startMs, endMs } = range
   const length = span(range)
@@ -145,10 +163,11 @@ export async function mix(codec, vocal, bed, output, settings, range, signal, se
   if (secondary) tracks.push([secondary, settings.singerId ? settings.othersDb : settings.harmonyDb])
   if (bed) tracks.push([bed, settings.bedDb])
   if (settings.reverb) {
+    const normalization = await roomNormalization(codec, signal)
     const ir = output + '.room.f32'
     await writeFile(ir, room(rate), { signal })
     args.push(...raw(ir))
-    filters += ',asplit=2[direct][send];[send][1:a:0]afir=irnorm=-1:minp=512:maxp=4096,' +
+    filters += ',asplit=2[direct][send];[send][1:a:0]afir=' + normalization + ':minp=512:maxp=4096,' +
       'volume=' + (settings.reverb / 100) + '[room];[direct][room]amix=inputs=2:normalize=0:duration=first'
   }
   if (tracks.length) {

@@ -9,7 +9,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { registerTestWorkbench } from './host-fixture.mjs'
 import { transaction, parse } from '../host/studio-assets.js'
-import { mix } from '../host/studio-audio.js'
+import { afirNormalization, mix } from '../host/studio-audio.js'
 import { complement, followVoice, requireSignal, silenceRests } from '../host/studio-vocal.js'
 import { saveTtsHistory } from '../host/storage.js'
 import { changeVoice, pinVoice, registerVoice } from '../host/studio-voices.js'
@@ -105,6 +105,15 @@ test('native 48 kHz residual preserves full-scale samples on both sides of a blo
   assert.deepEqual(await fs.readFile(file('song')), song)
   await fs.writeFile(file('lead'), stereo(1))
   await assert.rejects(complement(file('song'), file('lead'), file('wrong'), 48000, signal), { code: 'studio-alignment' })
+})
+
+test('room response disables normalization on both generations of FFmpeg afir', () => {
+  const legacy = '   gtype             <int>        ..F.A.....P set IR auto gain type'
+  const modern = '   irnorm            <float>      ..F.A...... set IR norm'
+  assert.equal(afirNormalization(legacy), 'gtype=-1')
+  assert.equal(afirNormalization(legacy + '\r\n' + modern), 'irnorm=-1')
+  assert.equal(afirNormalization(modern), 'irnorm=-1')
+  assert.throws(() => afirNormalization("Unknown filter 'afir'."), { code: 'studio-reverb' })
 })
 
 test('room is delayed, stereo and proportional, without shifting the dry vocal', needsMedia, async t => {
