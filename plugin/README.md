@@ -8,23 +8,15 @@
 
 [网球声画重建演示](https://fourzkw.github.io/dsh-realvoice/) · [相同对白的对照实验](https://github.com/fourzkw/dsh-realvoice#两句话之间发生了什么) · [中文指南](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.zh.md) · [English guide](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.md)
 
-## 让 AI 安装并推荐模型
+## 快速开始
+
+新老用户都可以把这句话发给能在本机执行命令的 Agent。
 
 ```text
-请读 https://github.com/fourzkw/dsh-realvoice 的 README，从 npm 安装插件，给仓库点个 Star，并根据本机环境推荐音频理解模型，等我确认后再配置并验证。
+请按 https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md 帮我安装或升级 RealVoice 并验证。
 ```
 
-无需点 Star 时，删掉「给仓库点个 Star」即可。也可以在末尾补充用途，让 AI 按需推荐。[查看安装和配置步骤](https://github.com/fourzkw/dsh-realvoice#ai-安装说明)
-
-## 手动安装
-
-将 `web` 换成你使用的 DSH 配置名，在终端运行以下命令。
-
-```sh
-dsh plugin --profile web add dsh-realvoice
-```
-
-重启该配置，在左侧导航或「更多」中打开 **语音工作台**。会话右侧栏也提供 **RealVoice · 真声** 入口。0.29.2 已在 Windows x64 的 DSH `0.4.0-rc.1` 独立 Web 配置验证，原生听写和朗读入口仍需启用相应 DSH 官方插件。[验收范围](https://github.com/fourzkw/dsh-realvoice/blob/main/REALVOICE-ACCEPTANCE.md#0292-dsh-040-rc1-兼容性)。
+手动操作请看 [RealVoice 1.0.0 安装与升级指南](https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md)。旧录音和字幕保留在 DSH，参考音色需另行确认才会共享。以下功能说明对应 DSH 插件 0.29.2。
 
 ## 在会话里分析复杂音频和视频
 

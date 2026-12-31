@@ -6,7 +6,7 @@
 
 在语音工作台里，你可以用[语音转文字](#从录音到字幕)生成字幕，用[文字转语音](#从台词到配音)制作旁白或多角色配音，也可以[直接和 AI 语音对话](#在会话里用声音交流)。
 
-[安装](#安装) · [网球声画演示](https://fourzkw.github.io/dsh-realvoice/) · [复杂音频分析](#分析复杂音频) · [音视频联合分析](#按时间核对声音和画面) · [回听与复核](#回听与复核) · [English guide](./plugin/docs/DETAIL.md)
+[一句话安装或升级](#安装) · [网球声画演示](https://fourzkw.github.io/dsh-realvoice/) · [复杂音频分析](#分析复杂音频) · [音视频联合分析](#按时间核对声音和画面) · [回听与复核](#回听与复核) · [English guide](./plugin/docs/DETAIL.md)
 
 ## 分析复杂音频
 
@@ -42,25 +42,28 @@
 
 ## 安装
 
-### 让 AI 安装并推荐模型
-
-把这句话发给能访问 GitHub 和 DSH 所在电脑的 AI。无需点 Star 时，删掉「给仓库点个 Star」即可。
+新老用户都可以把这句话发给能在本机执行命令的 Agent。
 
 ```text
-请读 https://github.com/fourzkw/dsh-realvoice 的 README，从 npm 安装插件，给仓库点个 Star，并根据本机环境推荐音频理解模型，等我确认后再配置并验证。
+请按 https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md 帮我安装或升级 RealVoice 并验证。
 ```
 
-可以在末尾补充用途，比如「主要分析中文访谈，想找出两人同时说话的片段」。AI 会先列出可复用的模型、下载量和磁盘占用。[查看配置步骤](#ai-模型配置说明)
+Agent 会按[安装指南](./INSTALL.md)检查现有版本、配置客户端并验证。旧录音和字幕保留在 DSH，音色迁移需单独确认。
 
 ### 手动安装
 
-在已安装 DSH 的终端运行以下命令。示例使用 `web` 配置，请将 `web` 换成你实际使用的配置名。
+准备 Node.js 22.13+、FFmpeg 和 FFprobe。在终端安装 RealVoice 1.0.0，检查本机环境，再打开工作台。
 
 ```sh
-dsh plugin --profile web add dsh-realvoice
+npm install -g dsh-realvoice@1.0.0
+realvoice home
+realvoice doctor
+realvoice studio
 ```
 
-重启该配置后，在左侧导航或「更多」中打开 **语音工作台**。在会话里，也可以从右侧栏打开 **RealVoice · 真声**。
+上面的命令打开独立工作台。接入 Codex、Claude Code 或 DSH 请按[客户端配置步骤](./INSTALL.md#3-只处理选中的客户端)操作。已有 DSH 插件时先看[升级步骤](./INSTALL.md#已有-dsh-插件)，仅更新全局工具可能仍会加载旧插件。
+
+安装指南面向 npm 正式版 1.0.0。以下 DSH 功能说明对应本仓库的 0.29.2 源码。
 
 工作台无需先开会话。两个入口共用资料库，聊天附件要在来源会话里导入。已在 Windows x64、DSH `0.3.0-rc.4` 与 `0.4.0-rc.1` 的独立 Web 配置验证工作台；0.29.2 保留原有工具、语音服务及数据接口，未增加宿主版本上界。详见[兼容性验收](./REALVOICE-ACCEPTANCE.md#0292-dsh-040-rc1-兼容性)和 [npm 安装包](https://www.npmjs.com/package/dsh-realvoice)。Linux（含 Android proot）按 `/proc/meminfo` 的 `MemAvailable` 估算内存余量。系统预留随机器内存自动调整，范围为 768 至 4096 MiB。可在 `realvoice.json` 中用 `memoryReserveMiB` 指定固定值。详见[内存保护与手动释放](./plugin/docs/realvoice-runtime.md#内存保护与手动释放)。
 
@@ -165,15 +168,11 @@ Mia：We have time. Did you bring the recorder?
 
 ## AI 安装说明
 
-1. 用 `dsh --version` 核对版本，再从当前会话或启动参数确认 DSH 配置名。无法确定时先询问用户。所有命令中的 `web` 都要换成该配置名。
-2. 用 `npm view dsh-realvoice dist-tags.latest --registry=https://registry.npmjs.org/` 查询 npm 最新版，再用 `dsh plugin --profile web list dsh-realvoice --depth 0` 查看已装版本。
-3. 需要安装或升级时，执行[手动安装](#手动安装)中的命令，再核对实际版本。已有最新版就跳过安装。能访问界面时，检查工作台和会话侧栏入口。
-4. **仅在用户明确要求时**，用已登录的 GitHub 账号给 [fourzkw/dsh-realvoice](https://github.com/fourzkw/dsh-realvoice) 点 Star。已有 Star 就保留。未登录或没有权限时，提供仓库链接，安装照常进行。
-5. 简要报告配置名、实际版本、使用入口和是否需要重启。若用户要求点 Star，一并说明结果。需要推荐模型时，继续按下方的[模型配置说明](#ai-模型配置说明)检查本机环境。
+请按[安装与升级指南](./INSTALL.md)检测现有安装、配置目标客户端并验证连接。用户另有模型需求时，再按所用版本的说明配置模型。
 
 ## AI 模型配置说明
 
-用户需要模型推荐时，按以下步骤操作。只安装插件时跳过本节。
+以下步骤适用于旧版 DSH 插件。只安装或升级时跳过本节。
 
 1. **检查本机环境。** 在运行 DSH Host 的电脑上核对系统、CPU、可用内存、GPU 与可用显存、剩余磁盘空间，以及已有模型和依赖。可调用 `audio_workbench_models` 的 `{"action":"status"}` 查看内存与模型状态。无法检测的项目请标明，不要猜测。
 2. **按用途推荐。** 优先复用现有模型。转写和按时间核对声音可以先用 SenseVoice 与本机声学测量。需要针对原声提问时，再评估 Gemma 4。需要区分发言人或查找相似声音时，按需加入对应组件。参考[内存与显存要求](./plugin/docs/realvoice-runtime.md)和[原声分析配置](./plugin/docs/audio-understanding.md)。

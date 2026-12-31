@@ -114,7 +114,7 @@ Choose a recording title to transcribe and edit it, or select **分析** beside 
 
 ## Installation
 
-When upgrading, first disable **语音工作台**, leave its data in place and then enable RealVoice. The packages share entry identifiers and storage. Tested with the DSH Web profile on 0.3.0-rc.4 for Windows x64.
+To install or upgrade to RealVoice 1.0.0 from npm, give a local agent the [one-line setup prompt](../README.md#快速开始) or follow the [installation guide](https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md). Keep the existing DSH profile. Earlier recordings and transcripts stay in DSH. Sharing reference voices requires separate approval. The model and privacy settings below apply to the 0.29.2 plugin.
 
 Paste the model-specific prompt into an AI assistant with access to the DSH Host. It points to the [bundled setup skill](../skills/realvoice-setup/SKILL.md), the effective profile and a local test. The plugin only copies the prompt. It does not send the text or install software. Use **重新检测** when setup finishes, then select the model for dictation, transcription or read-aloud.
 
