@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { IMPORT_LIMITS } from '../host/index.js'
+import { createStore, resolveRoots } from '../host/storage.js'
 import { registerTestWorkbench } from './host-fixture.mjs'
 import { pcmToWav, segmentPcm } from '../host/speech.js'
 
@@ -315,6 +316,32 @@ test('recording import, list and range audio still work', async () => {
   await fs.rm(root, { recursive: true, force: true })
 })
 
+test('recording import validates streamed audio even with supplied peaks and cleans up rejected files', async t => {
+  const { root, routes } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const entry = route(routes, 'recordings/import')
+  const upload = body => entry.fetch(new Request('http://local.test/api/audio-workbench/recordings/import', {
+    method: 'POST', body, headers: { 'x-audio-peaks': '[0.125,0.5]' },
+  }))
+  const missing = await upload(null)
+  assert.equal(missing.status, 400)
+  assert.equal((await missing.json()).error, 'empty-body')
+  for (const bad of [Buffer.alloc(16), canonicalWav(0.1, 44100)]) {
+    const invalid = await upload(bad)
+    assert.equal(invalid.status, 415)
+    assert.equal((await invalid.json()).error, 'invalid-wav')
+  }
+  const dir = path.join(root, 'bootstrap', 'recordings')
+  assert.deepEqual(await fs.readdir(dir), [])
+  const wav = canonicalWav(2.5)
+  const imported = await upload(wav)
+  assert.equal(imported.status, 201)
+  const meta = await imported.json()
+  assert.deepEqual(meta.peaks, [0.125, 0.5])
+  assert.equal(meta.durationMs, 2500)
+  assert.deepEqual(await fs.readFile(path.join(dir, meta.id, 'audio.wav')), wav)
+})
+
 test('recording import rejects excessive file size and duration before writing', async () => {
   const { root, workspace, routes } = await setup()
   const entry = route(routes, 'recordings/import')
@@ -347,6 +374,28 @@ test('recording import rejects excessive file size and duration before writing',
   await fs.rm(root, { recursive: true, force: true })
 })
 
+test('tts routes reject malformed requests and ambiguous session scopes before dispatch', async t => {
+  const { root, routes } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const query = '?sessionId=session-test&sessionId=session-other'
+  for (const name of ['tts', 'tts/check', 'tts/config', 'tts/history', 'tts/synthesize',
+    'tts/cancel', 'tts/delete', 'tts/audio', 'voices']) {
+    const response = await call(routes, name, { method: route(routes, name).methods[0], query })
+    assert.equal(response.status, 404, name)
+    assert.equal((await response.json()).error, 'unknown-session', name)
+  }
+  for (const name of ['tts/cancel', 'tts/delete', 'tts/audio']) {
+    const response = await call(routes, name, name === 'tts/audio'
+      ? { query: '?id=invalid' } : { method: 'POST', body: { id: 'invalid' } })
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error, 'bad-tts-id')
+  }
+  const malformed = await route(routes, 'tts/config').fetch(new Request(
+    'http://local.test/api/audio-workbench/tts/config', { method: 'POST', body: '{' }))
+  assert.equal(malformed.status, 400)
+  assert.equal((await malformed.json()).error, 'tts-invalid-config')
+})
+
 test('tts routes: status, synthesize, range audio and voices', async () => {
   const { root, routes } = await setup()
 
@@ -361,6 +410,9 @@ test('tts routes: status, synthesize, range audio and voices', async () => {
   assert.equal(status.engine.defaultModel, 'fake-model')
   assert.deepEqual(status.engine.models, ['fake-model', 'fake-model-alt'])
   assert.equal(status.voices[0].id, 'narrator')
+  const checked = await call(routes, 'tts/check', { method: 'POST', query: '?provider=configured' })
+  assert.equal(checked.status, 200)
+  assert.equal((await checked.json()).engine.defaultModel, status.engine.defaultModel)
   const locked = await call(routes, 'tts/config', {
     method: 'POST', query: '?sessionId=session-test', body: { reset: true },
   })
@@ -385,6 +437,19 @@ test('tts routes: status, synthesize, range audio and voices', async () => {
   assert.equal(library.records[0].sessionId, undefined)
   const foreign = await call(routes, 'tts/audio', { query: '?sessionId=session-other&id=' + record.id })
   assert.equal(foreign.status, 404)
+  const foreignDelete = await call(routes, 'tts/delete', {
+    method: 'POST', query: '?sessionId=session-other', body: { id: record.id },
+  })
+  assert.equal(foreignDelete.status, 404)
+  assert.equal((await foreignDelete.json()).error, 'not-found')
+  assert.deepEqual(route(routes, 'tts/audio').methods, ['GET', 'HEAD'])
+  const head = await call(routes, 'tts/audio', {
+    method: 'HEAD', query: `?sessionId=session-test&id=${record.id}&download=1`,
+  })
+  assert.equal(head.status, 200)
+  assert.equal(head.headers.get('content-length'), String(done.sizeBytes))
+  assert.match(head.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''.+\.wav$/)
+  assert.equal(head.body, null)
 
   const audioResponse = await call(routes, 'tts/audio', {
     query: `?sessionId=session-test&id=${record.id}`,
@@ -403,11 +468,13 @@ test('tts routes: status, synthesize, range audio and voices', async () => {
   await fs.rm(root, { recursive: true, force: true })
 })
 
-test('singing tools and all RVC routes are absent while speech tools stay registered', async t => {
+test('studio and speech tools are registered while legacy RVC routes stay disabled', async t => {
   const { root, routes, tools } = await setup()
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   await waitForTools(tools)
   assert.equal(tools.has('audio_workbench_rvc'), false)
+  assert.ok(tools.has('audio_workbench_cover'))
+  assert.ok(routes.has('/api/audio-workbench/studio/render'))
   assert.ok(tools.has('audio_workbench_tts'))
   assert.ok(tools.has('audio_workbench_transcribe'))
   assert.ok(routes.has('/api/audio-workbench/tts/synthesize'))
@@ -584,6 +651,22 @@ test('tts route rejects a missing voice and a failing engine cleanly', async () 
   assert.equal(gone.status, 404)
 
   await fs.rm(root, { recursive: true, force: true })
+})
+
+test('a missing library beneath a directory alias has the same task key before and after creation', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'realvoice-root-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const real = path.join(root, 'real')
+  await fs.mkdir(real)
+  // Case aliases also work on Windows without symlink permissions.
+  const alias = path.join(root, process.platform === 'win32' ? 'REAL' : 'alias')
+  if (process.platform !== 'win32') await fs.symlink(real, alias, 'dir')
+  const store = createStore({ dataRoot: path.join(alias, 'new', 'library') })
+  const before = await resolveRoots(store)
+  assert.deepEqual(await fs.readdir(real), [])
+  await fs.mkdir(store.bootstrap, { recursive: true })
+  assert.equal(before.effective, await fs.realpath(store.bootstrap))
+  assert.equal((await resolveRoots(store)).effective, before.effective)
 })
 
 test('the selected library is shared across workspaces and directory changes leave data in place', async t => {
@@ -1007,7 +1090,7 @@ test('persona follows the chosen DSH voice and reports a missing preset without 
   const invoke = async (tool, args) => JSON.parse((await tools.get('audio_workbench_' + tool).execute(args, toolExec())).details)
   const save = body => call(routes, 'voice/profile', { method: 'POST', query, body })
   assert.equal((await save({ revision: 0, provider: 'configured' })).status, 400)
-  assert.equal((await save({ revision: 0, conversationEngine: 'follow', allowDeepSeekTts: true })).status, 200)
+  assert.equal((await save({ revision: 0, conversationEngine: 'follow' })).status, 200)
   const { persona, total } = await invoke('voices', { provider: 'persona', query: 'absent' })
   assert.equal(total, 0)
   assert.equal(persona.available, true)
@@ -1024,7 +1107,7 @@ test('persona follows the chosen DSH voice and reports a missing preset without 
   await assert.rejects(invoke('tts', { provider: 'persona', text: '不要换成其他声音。' }), { code: 'tts-bad-voice' })
 })
 
-test('discovery without a configured engine follows the selected catalog without granting consent', async t => {
+test('discovery without a configured engine follows the selected catalog without starting a request', async t => {
   const output = { choice: 'official', selected: 'deepseek-tts', voice: 'tide' }
   const { root, routes, tools } = await setup({ inlineTts: false, output })
   t.after(() => fs.rm(root, { recursive: true, force: true }))
@@ -1035,7 +1118,7 @@ test('discovery without a configured engine follows the selected catalog without
   assert.equal(defaultResult.provider, 'deepseek')
   assert.equal(defaultResult.persona.available, false)
   assert.equal(defaultResult.engine.available, false)
-  assert.equal(defaultResult.engine.allowed, false)
+  assert.equal(defaultResult.engine.allowed, undefined)
   assert.match(defaultResult.engine.reason, /DSH|登录/)
   assert.equal((await query({ provider: 'configured' })).provider, 'configured')
 })

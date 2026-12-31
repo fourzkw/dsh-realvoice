@@ -3,7 +3,7 @@ import { isCanonicalWav } from './attachment-audio.js'
 import { BYTES_PER_SAMPLE, FRAME_SAMPLES, SAMPLE_RATE, frameLevels, peakMeter, segmentLevels } from './speech.js'
 
 const frameBytes = BYTES_PER_SAMPLE * FRAME_SAMPLES
-const invalid = () => new Error('录音文件不完整，请重新导入。')
+const invalid = () => Object.assign(new Error('录音文件不完整，请重新导入。'), { code: 'invalid-wav' })
 
 // The caller owns the open file. Only frame levels
 // (200 bytes per second) and the current WAV slice need to stay in memory.

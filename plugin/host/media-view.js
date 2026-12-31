@@ -378,5 +378,6 @@ export function createMediaService(ctx, { store, speech, profile, waitForProvide
   }
 
   return { metadata, view, search, status, review, localAudio, archive: memory.archive, stems: memory.preview,
+    isBusy: () => busy > 0 || memory.isBusy(),
     audioModels, forget: memory.forget, dispose() { lifetime.abort(); index.clear(); for (const model of Object.values(audioModels)) model.dispose() } }
 }

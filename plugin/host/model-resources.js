@@ -24,7 +24,13 @@ const estimates = {
   ...Object.fromEntries(extensionIds.map(id => [id, extensions[id].ram])), 'qwen3-large': 4608,
   gemma: 4096, 'e4b-qat': 6144, nano: 4096, paraformer: 3072, v5turbo: 4096,
   sensevoice: 1024, scan: 1536, stems: 3072, sound: 512, clap: 768, events: 512,
-  speakers: 768, semantic: 768, command: 3072, inference: 256,
+  speakers: 768, semantic: 768, command: 3072, singing: 4096, inference: 256,
+  htdemucs: 1792, harmony: 1536,
+}
+// CUDA workers need different amounts of resident RAM and system commit.
+// Each pair is [physical, commit] in MiB, before the user's reserve.
+const cudaStarts = {
+  roformer: [3072, 5376], singer: [3072, 6656], seed: [3584, 7680], soulx: [4096, 9728],
 }
 const largeStarts = new Set(['gemma', 'e4b-qat', 'nano', 'paraformer', 'v5turbo', 'stems', 'command'])
 const priorities = { realtime: 0, transcription: 1, background: 2 }
@@ -33,11 +39,15 @@ export function memoryPolicy({ physicalMiB, commitMiB, reserveMiB }, kind, extra
   const reserve = memoryReserveValue(reserveMiB) ?? memoryReserve.default
   const available = Math.min(physicalMiB, commitMiB ?? Infinity)
   const level = available < reserve ? 'critical' : available < reserve + 2048 ? 'low' : available < reserve + 4096 ? 'caution' : 'normal'
-  const cost = estimates[kind]
-  if (!cost || !Number.isFinite(available) || !Number.isFinite(extraMiB) || extraMiB < 0) throw deny()
-  // Only heavy legacy runtimes have a separate CPU startup floor.
-  const requiredMiB = reserve + Math.max(largeStarts.has(kind) ? 4096 : 0, cost + Math.ceil(extraMiB))
-  return { level, requiredMiB, allowed: available >= requiredMiB }
+  const [cost, commit = cost] = Object.hasOwn(cudaStarts, kind) ? cudaStarts[kind] : [estimates[kind]]
+  if (!Number.isFinite(cost) || !Number.isFinite(available) || !Number.isFinite(extraMiB) || extraMiB < 0) throw deny()
+  // Report the counter with the smaller margin. A failed commit check must
+  // never claim that a smaller amount of physical memory would suffice.
+  const onCommit = commitMiB != null && commitMiB - commit < physicalMiB - cost
+  const availableMiB = onCommit ? commitMiB : physicalMiB
+  const start = (onCommit ? commit : cost) + Math.ceil(extraMiB)
+  const requiredMiB = reserve + Math.max(largeStarts.has(kind) ? 4096 : 0, start)
+  return { level, requiredMiB, availableMiB, onCommit, allowed: availableMiB >= requiredMiB }
 }
 
 async function windowsReader(store) {
@@ -137,7 +147,8 @@ export function createModelResources(store, probe = systemProbe(store)) {
     signal?.throwIfAborted()
     lifetime.signal.throwIfAborted()
     const policy = memoryPolicy(reading, kind, extraMiB)
-    if (!policy.allowed) throw Object.assign(deny(), { resource: kind, requiredMiB: policy.requiredMiB })
+    if (!policy.allowed) throw Object.assign(deny(), { resource: kind, requiredMiB: policy.requiredMiB,
+      availableMiB: Math.floor(policy.availableMiB), onCommit: policy.onCommit })
     return policy
   }
   function advance() {
@@ -257,7 +268,7 @@ export function modelControls({ store, media, tts, asr, profile }) {
     for (const id of [...idsFor('asr'), ...idsFor('tts')]) controls.set(id, worker(id))
   }
 
-  return async function models(action, target, signal = new AbortController().signal, { inventory = true, wait = true, cancelWarmup = false } = {}) {
+  return async function models(action, target, signal = new AbortController().signal, { inventory = true, wait = true, cancelWarmup = false, idleMinutes } = {}) {
     signal?.throwIfAborted()
     const handlers = new Map(controls)
     // A removed file entry must still be releasable until its worker exits.
@@ -266,6 +277,13 @@ export function modelControls({ store, media, tts, asr, profile }) {
     for (const row of custom) if (row.managed) handlers.set(row.id, worker(row.id))
     for (const id of store.managed?.activeIds?.() || []) if (!handlers.has(id)) handlers.set(id, worker(id))
     const specific = handlers.get(target)
+    const retention = store.resources.retention
+    if (action === 'retention' && retention && specific) {
+      if (['nano', 'paraformer'].includes(target) && !await asr.isManaged(target)) {
+        throw new VoiceError('model-external', '外部服务的释放时间由服务自行管理。')
+      }
+      return retention.save(target, idleMinutes)
+    }
     if (!['status', 'release', 'prepare'].includes(action) ||
         (action === 'release' && target !== 'idle' && !specific) || (action === 'prepare' && !specific)) {
       throw new VoiceError('model-action', '请选择支持的本机模型。')
@@ -288,6 +306,7 @@ export function modelControls({ store, media, tts, asr, profile }) {
         else if (current !== 'cold') skipped.push(name)
       }
     }
+    if (released.length || action === 'prepare') store.changed?.()
     const memory = await store.resources.status(true)
     const models = Object.fromEntries(Array.from(handlers, ([id, handler]) => [id, handler.phase()]))
     let discovery
@@ -302,6 +321,7 @@ export function modelControls({ store, media, tts, asr, profile }) {
       }
       discovery = { ...recommendModels(rows, memory, vram, availableParallelism()), warnings }
     }
-    return { memory, models, ...discovery, released, skipped, ...(action === 'prepare' ? { prepared: models[target] === 'ready' && !skipped.length } : {}) }
+    const policies = retention && Object.fromEntries([...handlers.keys()].map(id => [id, retention.minutes(id)]))
+    return { memory, models, ...discovery, ...(policies && { idleMinutes: policies }), released, skipped, ...(action === 'prepare' ? { prepared: models[target] === 'ready' && !skipped.length } : {}) }
   }
 }

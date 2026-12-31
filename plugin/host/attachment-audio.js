@@ -66,27 +66,32 @@ export async function withAttachmentSource({ attachments, ref, signal, limits, s
 }
 
 export async function withCanonicalAttachment(options, use) {
-  const { signal, limits: { maxDurationMs, maxCanonicalBytes }, ffmpeg } = options
-  return withAttachmentSource(options, async (source, bytes, _version, dir) => {
-
-    let file = source
-    const handle = await fs.open(source, 'r')
-    try {
-      const header = Buffer.alloc(44)
-      await handle.read(header)
-      if (!isCanonicalWav(header, bytes - 44)) file = path.join(dir, 'audio.wav')
-    } finally {
-      await handle.close()
-    }
-    if (file !== source) await decodeAudio(ffmpeg, source, file, maxDurationMs, signal)
-    const { size } = file === source ? { size: bytes } : await fs.stat(file)
-    if (size > maxCanonicalBytes) throw attachmentError('audio-too-long', '音频超过 4 小时。', 413)
-    signal?.throwIfAborted()
-    return await use(Readable.toWeb(createReadStream(file)), size)
+  return withAttachmentSource(options, async (source, _, _version, dir) => {
+    const file = await canonicalAudio(source, path.join(dir, 'audio.wav'), options)
+    return use(Readable.toWeb(createReadStream(file)), (await fs.stat(file)).size)
   })
 }
 
-async function decodeAudio(command, source, target, maxDurationMs, signal) {
+// All inputs use the same PCM layout. Return a valid original as-is, including
+// on a machine without FFmpeg. Never change or move the caller's source here.
+export async function canonicalAudio(source, target, { signal, limits, ffmpeg }) {
+  signal?.throwIfAborted()
+  let file = source
+  const handle = await fs.open(source, 'r')
+  try {
+    const header = Buffer.alloc(44)
+    const { size } = await handle.stat()
+    if ((await handle.read(header)).bytesRead !== 44 || !isCanonicalWav(header, size - 44)) file = target
+  } finally {
+    await handle.close()
+  }
+  if (file !== source) await decodeAudio(ffmpeg, source, file, limits.maxDurationMs, signal)
+  if ((await fs.stat(file)).size > limits.maxCanonicalBytes) throw attachmentError('audio-too-long', '音频超过 4 小时。', 413)
+  signal?.throwIfAborted()
+  return file
+}
+
+export async function decodeAudio(command, source, target, maxDurationMs, signal) {
   await new Promise((resolve, reject) => {
     const child = spawn(command || 'ffmpeg', [
       '-nostdin', '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'wav,mp3,mov,aac,ogg,flac,matroska,webm',
@@ -99,7 +104,7 @@ async function decodeAudio(command, source, target, maxDurationMs, signal) {
     child.once('close', (code) => {
       if (signal?.aborted) return reject(signal.reason)
       if (launchError) {
-        return reject(attachmentError('decoder-unavailable', '无法启动 FFmpeg。请在运行 DSH 的环境配置 FFmpeg，或上传 16 kHz 单声道 PCM WAV。', 503))
+        return reject(attachmentError('decoder-unavailable', '无法启动 FFmpeg。请在运行 RealVoice 的环境配置 FFmpeg，或上传 16 kHz 单声道 PCM WAV。', 503))
       }
       if (code === 0) return resolve()
       reject(attachmentError('invalid-audio', '音频解码失败、超时或格式不受支持。', 415))

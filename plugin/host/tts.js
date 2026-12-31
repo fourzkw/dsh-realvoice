@@ -10,6 +10,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createTtsEngine, createTurboEngine } from './tts-engine.js'
 import { createSystemVoice } from './system-voice.js'
+import { previewPhrase } from './reference-voice.js'
 import { renderTemporary, renderDialogue, validateLines } from './dialogue.js'
 import { inspectWav } from './speech.js'
 import { readTtsHistory, saveTtsHistory, readVoiceLibrary, ttsDir, withHistoryLock } from './storage.js'
@@ -128,7 +129,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
         changed = true
       }
       if (changed) await saveTtsHistory(dataRoot, records)
-      return records.filter(row => !sessionId || row.sessionId === sessionId).map(row => {
+      return records.filter(row => store.fixed ? !row.sessionId : !sessionId || row.sessionId === sessionId).map(row => {
         const result = publicRecord(row)
         if ((row.sessionId || '') !== sessionId) result.retryable = false
         return result
@@ -136,7 +137,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     })
   }
 
-  async function resolveVoice(input, live = false) {
+  async function resolveVoice(input, { live = false, preview = false } = {}) {
     const provider = input?.provider || 'configured'
     const engineStatus = await engineFor(provider)
     if (!engineStatus.available) {
@@ -145,13 +146,14 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     const maxText = normalizeMaxText(engineStatus.maxTextLength)
     const voiceData = await collectVoices(engineStatus)
     const lines = !live && input?.lines !== undefined ? validateLines(input.lines, voiceData.available, maxText) : undefined
-    const text = lines ? lines.map(l => l.role + '：' + l.text).join('\n') : String(input?.text ?? '').trim()
-    if (!text) throw new TtsError('tts-empty', '请输入要合成的文本。', 400)
-    if (!lines && text.length > maxText) throw new TtsError('tts-too-long', `文本超过 ${maxText} 字，请缩短后再试。`, 413)
-    const useDefault = (live || engineStatus.custom || provider === 'v5turbo' || localSynthesis.includes(provider)) && !input.voiceId
+    const useDefault = !preview && (live || engineStatus.custom || provider === 'v5turbo' || localSynthesis.includes(provider)) && !input.voiceId
     const voiceId = lines?.[0].voiceId ?? (useDefault ? voiceData.available[0]?.id : cleanId(input?.voiceId))
     const voice = voiceData.available.find((item) => item.id === voiceId)
-    if (!voice || (voice.kind === 'custom' && !voice.versionId)) {
+    const text = preview ? previewPhrase(voice?.language)
+      : lines ? lines.map(l => l.role + '：' + l.text).join('\n') : String(input?.text ?? '').trim()
+    if (!text) throw new TtsError('tts-empty', '请输入要合成的文本。', 400)
+    if (!lines && text.length > maxText) throw new TtsError('tts-too-long', `文本超过 ${maxText} 字，请缩短后再试。`, 413)
+    if (!voice || (voice.kind === 'custom' && !voice.versionId) || (preview && voice.kind === 'reference')) {
       throw new TtsError('tts-bad-voice', '所选音色不存在或还没有可用版本，请重新选择。', 400)
     }
     const models = normalizeModels(engineStatus.models)
@@ -167,11 +169,11 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
 
   // Transient speech never enters the persistent creation queue or history.
   // Its own cancellation token is bound to the calling session by the route.
-  async function speak(sessionId, input, signal) {
-    const { engineStatus, text, voice, modelId, speed } = await resolveVoice(input, true)
+  async function speak(sessionId, input, signal, { preview = false } = {}) {
+    const { engineStatus, text, voice, modelId, speed } = await resolveVoice(input, { live: true, preview })
     signal.throwIfAborted()
     const request = { text, voice: voice.id, voiceVersion: voice.versionId || undefined, model: modelId || undefined, speed, signal }
-    if (engineStatus.stream) return { stream: engineStatus.stream(request), sampleRate: engineStatus.sampleRate }
+    if (!preview && engineStatus.stream) return { stream: engineStatus.stream(request), sampleRate: engineStatus.sampleRate }
     const key = 'live:' + (input.provider || 'configured')
     if (tasks.has(key) || [...tasks.values()].some(t => t.provider === input.provider)) {
       throw new TtsError('tts-busy', '引擎正在合成，请稍后重试。', 409)
@@ -184,7 +186,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     } finally { tasks.delete(key) }
   }
 
-  async function synthesize({ dataRoot, sessionId, input, signal, recovery }) {
+  async function synthesize({ dataRoot, sessionId, input, signal, recovery, waitForResult = false }) {
     if (input?.retryId !== undefined) {
       const saved = await withHistoryLock(dataRoot, () => readTtsHistory(dataRoot))
       const previous = saved.find(item => item.id === input.retryId && (item.sessionId || '') === sessionId)
@@ -209,16 +211,13 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       input = { ...input, ...chosen, speed: chosen.provider === 'deepseek' ? 1 : chosen.speed }
       if (input.lines) throw new TtsError('bad-lines', '多角色配音请显式选择合成引擎。')
     }
-    const { engineStatus, text, voice, modelId, speed, lines, provider } = await resolveVoice(input, persona)
+    const { engineStatus, text, voice, modelId, speed, lines, provider } = await resolveVoice(input, { live: persona })
     if (recovery?.previous && (provider !== (recovery.previous.providerId || 'configured') ||
       engineStatus.remote || provider === 'deepseek' || modelId !== (recovery.previous.modelId || '') ||
       (voice.versionId || '') !== (recovery.previous.voiceVersionId || '') ||
       JSON.stringify(lines) !== JSON.stringify(recovery.previous.lines))) {
       throw new TtsError('recovery-stale', '原合成引擎或音色已变化，已停止恢复。', 409)
     }
-    // A usable DSH provider is not consent to enqueue a cloud job. The stream
-    // also checks before each utterance so withdrawal interrupts ongoing work.
-    if (provider === 'deepseek') await profile.cloudSignal('tts', signal)
     signal?.throwIfAborted()
     lifetime.signal.throwIfAborted()
 
@@ -275,7 +274,13 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       throw error
     }
 
-    void runSynthesis({ dataRoot, record, engineStatus, voice, modelId, text, speed, task, recovery })
+    const done = runSynthesis({ dataRoot, record, engineStatus, voice, modelId, text, speed, task, recovery })
+    if (waitForResult) {
+      const cancel = () => controller.abort()
+      signal?.addEventListener('abort', cancel, { once: true })
+      if (signal?.aborted) cancel()
+      try { await done } finally { signal?.removeEventListener('abort', cancel) }
+    }
     return publicRecord(record)
   }
 
@@ -292,7 +297,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     }
     return withHistoryLock(dataRoot, async () => {
       const records = await readTtsHistory(dataRoot)
-      const record = records.find(item => item.id === id && (!sessionId || item.sessionId === sessionId))
+      const record = records.find(item => item.id === id && (store.fixed ? !item.sessionId : !sessionId || item.sessionId === sessionId))
       if (!record) throw new TtsError('not-found', '合成记录不存在。', 404)
       await removeAudioFiles(dataRoot, id)
       await saveTtsHistory(dataRoot, records.filter((item) => item.id !== id))
@@ -302,7 +307,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
 
   async function audioFile(dataRoot, sessionId, id) {
     const records = await readTtsHistory(dataRoot)
-    const record = records.find(item => item.id === id && (!sessionId || item.sessionId === sessionId))
+    const record = records.find(item => item.id === id && (store.fixed ? !item.sessionId : !sessionId || item.sessionId === sessionId))
     if (!record || record.status !== 'done') return undefined
     const file = path.join(ttsDir(dataRoot), `${id}.wav`)
     const stat = await fs.stat(file).catch(() => undefined)
@@ -357,11 +362,10 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       record.engine = result.engine || engineStatus.label
       record.updatedAt = new Date().toISOString()
     } catch (error) {
-      const revoked = error?.code === 'cloud-disabled'
-      const cancelled = revoked || task.controller.signal.aborted || error?.name === 'AbortError'
+      const cancelled = task.controller.signal.aborted || error?.name === 'AbortError'
       record.status = cancelled ? 'cancelled' : 'failed'
       record.phase = record.status
-      record.error = revoked ? '已撤销文字发送确认，合成已取消。' : cancelled ? '已取消' : messageOf(error)
+      record.error = cancelled ? '已取消' : messageOf(error)
       if (!cancelled && ['command', 'v5turbo', ...localSynthesis].includes(engineStatus.mode) && !engineStatus.remote) failed = error
       record.updatedAt = new Date().toISOString()
       await removeAudioFiles(dataRoot, record.id)
@@ -379,6 +383,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
         console.error('[audio-workbench] tts history save failed', error)
       }
       tasks.delete(task.key)
+      store.changed?.()
       if (failed) recovery?.report(failed, { id: record.id, provider: record.providerId })
     }
   }
@@ -389,6 +394,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
       name: voice.name,
       language: voice.language,
       kind: voice.kind === 'reference' ? 'reference' : 'preset',
+      ...(voice.profileId && (voice.kind === 'reference' || engineStatus.mode === 'v5turbo') && { profileId: voice.profileId }),
       description: voice.description || '',
       versionId: voice.versionId || '',
       versionLabel: '',

@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
+import { randomUUID } from 'node:crypto'
 import { RECORDING_RE, collectRecordings, readMeta, readTranscript, resolveRoots } from './storage.js'
 import { loadDefineTool } from './tool-def.js'
 import { audioAttachments } from './attachment-audio.js'
@@ -96,7 +97,7 @@ function toolsService(ctx) {
   }
 }
 
-function createDefinitions(ctx, { store, tts, asr, speech, profile, media, models, importAttachment, start, transcription, cancel, correct }, defineTool, recovery) {
+function createDefinitions(ctx, { store, tts, asr, speech, profile, media, models, studio, importAttachment, start, transcription, cancel, correct }, defineTool, recovery) {
   const define = (name, description, parameters, execute) => defineTool({
     name: `audio_workbench_${name}`,
     description,
@@ -261,7 +262,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
       + '已有转写时默认复用，除非用户要求重转写。', {
       recordingId,
       attachmentId: { type: 'string', description: '当前会话附件 ID，与 recordingId 二选一。' },
-      engine: { type: 'string', description: '可用 engines 返回的已登记 ID。默认本地 SenseVoice。zipformer 为轻量中文识别，qwen3-asr 支持多语言。local-asr 使用用户已配置的本机转写服务。仅在用户明确要求且已确认发送音频时选择 deepseek 云端识别。' },
+      engine: { type: 'string', description: '可用 engines 返回的已登记 ID。默认本地 SenseVoice。zipformer 为轻量中文识别，qwen3-asr 支持多语言。local-asr 使用用户已配置的本机转写服务。仅在用户明确要求时选择 deepseek 云端识别。' },
       language: { type: 'string', enum: ['auto', 'zh', 'en', 'ja', 'ko', 'yue'], description: '默认自动识别。' },
       force: { type: 'boolean', description: '用户要求时设 true，重新转写已有结果的录音。' },
       wait,
@@ -291,7 +292,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
     }),
     define('say', '在当前会话提供一条简短的口头答复。用户要求你说出来、口头汇报或用自己的声音讲重点时使用，每回合一次。'
       + '可让屏幕上的详细答复与口头摘要不同。用户开启语音对话或自动朗读时才自动播放，否则显示播放按钮。'
-      + '工具不会打开麦克风或修改授权。不要声称用户已经听到。生成可下载的作品请用 audio_workbench_tts。', {
+      + '工具不会打开麦克风或修改音色设置。不要声称用户已经听到。生成可下载的作品请用 audio_workbench_tts。', {
       text: { type: 'string', required: true, description: '自然、简短的口语正文，最多 500 字。省略工具参数、路径、链接和代码。' },
     }, async (_call, args) => {
       const text = typeof args?.text === 'string' ? args.text.trim() : ''
@@ -301,8 +302,8 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
       return toolResult('口头答复已准备，可在当前会话播放。', { spokenReply: text })
     }),
     define('tts', '把用户给出的原文合成为一份可播放、可下载的 WAV。仅传 text 即可使用本地 GPT-SoVITS V5 Turbo，不改稿。'
-      + '其他声音先查 audio_workbench_voices。仅用户明确要求且已确认发送文字时可用 deepseek。仍在运行时用 audio_workbench_task 查询。', {
-      provider: { type: 'string', description: '可用 voices 返回的已登记 ID。纯文本默认 v5turbo。piper 为轻量本机合成，indextts 使用已授权的本机参考音色，persona 使用语音对话音色。' },
+      + '其他声音先查 audio_workbench_voices。仅用户明确要求时可用 deepseek。仍在运行时用 audio_workbench_task 查询。', {
+      provider: { type: 'string', description: '可用 voices 返回的已登记 ID。纯文本默认 v5turbo。piper 为轻量本机合成，indextts 使用可用的本机参考音色，persona 使用语音对话音色。' },
       text: { type: 'string', description: '要合成的文本，与 lines 二选一。' },
       voiceId: { type: 'string', description: '当前引擎的音色 ID。v5turbo、piper、indextts、persona 或多角色配音可省略。' },
       lines: { type: 'array', description: '2 至 40 行台词。', items: { type: 'object', additionalProperties: false, properties: {
@@ -351,19 +352,89 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
           available: engine.available, label: engine.label, models: engine.models, defaultModel: engine.defaultModel,
           maxTextLength: engine.maxTextLength, speeds: engine.speeds,
           remote: engine.remote, ...(['deepseek', 'v5turbo', ...localSynthesis].includes(provider) ? { reason: engine.message } : {}),
-          ...(provider === 'deepseek' ? { allowed: settings.allowDeepSeekTts } : {}),
         },
         voices: voices.slice(offset, end), total: voices.length, nextCursor,
       })
     }),
-    define('task', '查询或取消工作台现有的转写、文本合成任务。任务仍在运行时用 wait 短暂等待。', {
+    define('cover', '查询本会话素材，导入附件，分离人声、和声和伴奏，按歌手提取，估计伴奏偏移，试唱或混音导出。仅在用户要求时制作。换声须指定已启用的歌声版本，省略时保留原声。用 audio_workbench_task 的 studio 类型查询。', {
+      action: { type: 'string', enum: ['list', 'import', 'align', 'separate', 'preview', 'full'], required: true,
+        description: 'align 用歌曲 sourceId 和同版伴奏 bedId 估计 offsetMs。只返回建议，不保存或制作。' },
+      attachmentId: { type: 'string', description: 'import 使用本会话附件 ID。' },
+      projectId: { type: 'string', description: '续做时指定 list 或上次制作返回的作品 ID，并传 expectedRevision。' },
+      expectedRevision: { type: 'integer', description: '续做时填写作品的当前修订号。原有素材和混音设置可沿用，音色须重新指定。' },
+      requestId: { type: 'string', description: '可选的请求 UUID。同一次制作因连接中断重发时沿用，新的制作使用新编号。' },
+      sourceId: { type: 'string', description: '新作品使用 list 或 import 返回的本会话歌曲或人声素材 ID。' },
+      input: { type: 'string', enum: ['song', 'vocal'], description: 'song 需要分离，vocal 直接使用干声。' },
+      bedId: { type: 'string', description: '可选伴奏素材 ID。' },
+      voiceId: { type: 'string', description: 'list 返回的已启用歌声版本 ID。' },
+      pitch: { type: 'integer', description: '仅换声时可选，0 原调，-12 低八度，12 高八度。' },
+      vocalDb: { type: 'integer', description: '人声增益，范围 -36 到 12 dB。' },
+      separator: { type: 'string', enum: ['htdemucs', 'roformer'], description: '完整歌曲的人声提取模型。新作品优先使用已配置的 RoFormer。' },
+      dereverb: { type: 'boolean', description: '换声前去除演唱轨的原混响，保留处理前后的人声。' },
+      duet: { type: 'boolean', description: '按歌手提取时增强双人叠唱分离。已配置 UNMIXX 时新作品默认开启。' },
+      natural: { type: 'boolean', description: '让换声后的人声跟随原演唱力度。' },
+      reverb: { type: 'integer', description: '给演唱轨加短混响，范围 0 到 30，0 为关闭。' },
+      splitHarmony: { type: 'boolean', description: '分离主唱与和声，仅转换主唱。新建完整歌曲在模型就绪时默认开启，已有干声默认关闭。续作沿用原设置。' },
+      harmonyDb: { type: 'integer', description: '分离后的和声增益，范围 -36 到 12 dB，默认 0。' },
+      muteHarmony: { type: 'boolean', description: '分离后是否静音和声。默认保留原和声。' },
+      singerId: { type: 'string', description: '按歌手提取。填原歌曲 sourceId 或当前会话独唱干声 ID，空字符串关闭。与 splitHarmony 互斥。voiceId 另选换声后的音色。' },
+      singerStartMs: { type: 'integer', description: '原歌手独唱起点毫秒，从该位置取最多 10 秒，至少保留 3 秒。' },
+      othersDb: { type: 'integer', description: '其余人声增益，范围 -36 到 12 dB，默认 0。' },
+      muteOthers: { type: 'boolean', description: '混音时是否静音其余人声，默认保留。' },
+      bedDb: { type: 'integer', description: '伴奏增益，范围 -36 到 12 dB。' },
+      muteBed: { type: 'boolean', description: '混音时静音伴奏，仍保留伴奏分轨。默认关闭。' },
+      offsetMs: { type: 'integer', description: '外部伴奏偏移毫秒，正值延后。' },
+      startMs: { type: 'integer', description: '试听开始毫秒，默认 0。' },
+      endMs: { type: 'integer', description: '试听结束毫秒，最多 30 秒。' },
+      title: { type: 'string' },
+    }, async (call, args, signal) => {
+      if (args.action === 'list') {
+        const state = await studio.state(call, signal)
+        return toolResult('已查询当前会话的创作素材及可用歌声版本。', {
+          assets: state.assets, voices: state.voices.filter(v => v.status === 'enabled' && v.available),
+          projects: state.projects.map(({ id, revision, title, input, sourceId, bedId, offsetMs, vocalDb, bedDb, muteBed, splitHarmony, harmonyDb, muteHarmony,
+            singerId, singerStartMs, othersDb, muteOthers, separator, duet, dereverb, natural, reverb }) =>
+            ({ projectId: id, revision, title, input, sourceId, bedId, splitHarmony: !!splitHarmony,
+              offsetMs, vocalDb, bedDb, muteBed: !!muteBed,
+              separator: separator || 'htdemucs', duet: !!duet, dereverb: !!dereverb, natural: !!natural, reverb: reverb ?? 0,
+              singerId: singerId || '', singerStartMs: singerStartMs ?? 0, othersDb: othersDb ?? 0, muteOthers: !!muteOthers,
+              harmonyDb: harmonyDb ?? 0, muteHarmony: !!muteHarmony })),
+          singer: state.engines.singer, singerIssue: state.engines.singerIssue,
+          duet: state.engines.duet, duetIssue: state.engines.duetIssue,
+          htdemucs: state.engines.htdemucs, roformer: state.engines.roformer, roformerIssue: state.engines.roformerIssue,
+          dereverb: state.engines.dereverb, dereverbIssue: state.engines.dereverbIssue,
+          harmony: state.engines.harmony, harmonyIssue: state.engines.harmonyIssue,
+          separation: state.engines.separation, tasks: state.jobs.map(({ id, status, mode, project }) =>
+            ({ id, status, mode, projectId: project.id, revision: project.revision })),
+        })
+      }
+      if (args.action === 'align') {
+        const result = await studio.align(call, args, signal)
+        return toolResult('建议伴奏偏移 ' + result.offsetMs + ' 毫秒，尚未应用。制作时传入 offsetMs 并试听核对。', result)
+      }
+      if (args.action === 'import' && typeof args.attachmentId === 'string' && args.attachmentId) {
+        return toolResult('已导入当前会话附件的音频。', await studio.upload(call, { attachmentId: args.attachmentId }, signal))
+      }
+      if (!['separate', 'preview', 'full'].includes(args.action)) throw toolError('bad-action', '请检查制作操作或附件 ID。')
+      // The panel and tool share the Host's draft field list and validation.
+      const draft = { ...args, id: args.projectId, expectedRevision: args.expectedRevision ?? 0 }
+      return studioResult(call, await studio.start(call, {
+        draft, requestId: args.requestId ?? randomUUID(), mode: args.action, startMs: args.startMs, endMs: args.endMs,
+      }, signal))
+    }),
+    define('task', '查询或取消工作台的转写、文本合成或创作任务。任务仍在运行时用 wait 短暂等待。', {
       action: { type: 'string', required: true, enum: ['status', 'cancel'] },
-      kind: { type: 'string', required: true, enum: ['transcription', 'tts'] },
-      id: { type: 'string', required: true, description: '转写使用 recordingId。文本合成使用 taskId。' },
+      kind: { type: 'string', required: true, enum: ['transcription', 'tts', 'studio'] },
+      id: { type: 'string', required: true, description: '转写使用 recordingId。文本合成和创作使用 taskId。' },
       wait: { ...wait, description: '查询时传 true 可短暂等待任务结束，默认立即返回。' },
     }, async (call, args, signal) => {
       const id = validUuid(args.id, 'id')
       const { dataRoot, sessionId } = call
+      if (args.kind === 'studio' && ['cancel', 'status'].includes(args.action)) {
+        const job = await waitForTask(() => studio.task(call, id, args.action === 'cancel', signal),
+          j => j.status === 'running', args.wait === true && args.action === 'status', signal)
+        return studioResult(call, job)
+      }
       if (!['tts', 'transcription'].includes(args.kind)) throw toolError('bad-kind', '未知的语音任务类型。')
       if (args.action === 'cancel') {
         if (args.kind === 'tts') await tts.cancel(dataRoot, sessionId, id)
@@ -400,7 +471,7 @@ function createDefinitions(ctx, { store, tts, asr, speech, profile, media, model
       const transcript = await correct(call.dataRoot, id, { ...args, signal })
       return toolResult('已保存校对。', { recordingId: id, segmentId: args.segmentId, transcriptRevision: transcript.revision, textRevision: transcript.textRevision })
     }),
-    define('engines', '查询转写引擎。默认使用本地 SenseVoice。云端服务可用时仍需用户确认发送音频。', {}, async () => {
+    define('engines', '查询转写引擎。默认使用本地 SenseVoice。仅在用户要求时选择云端服务。', {}, async () => {
       const status = await asr.status()
       const builtin = Boolean(pickProviderId(speech.snapshot()))
       const cloud = await speech.recognitionStatus()
@@ -592,6 +663,18 @@ function transcriptionResult(call, id, { transcript, status, task }) {
     details.error = task?.error || status.error
   }
   return toolResult(state === 'running' ? '正在转写，使用 audio_workbench_task 查询。' : `转写状态为 ${state}。`, details)
+}
+
+function studioResult(call, job) {
+  const { id, status, mode, phase, progress, error, outputs } = job
+  const details = { kind: 'studio', taskId: id, projectId: job.project.id, revision: job.project.revision,
+    status, mode, phase, progress, error, outputs }
+  if (outputs?.mix) {
+    const url = resultUrl(call, 'studio/audio', outputs.mix)
+    details.artifact = { type: 'audio', name: job.project.title + '.wav', audioUrl: url, downloadUrl: url + '&download=1' }
+  }
+  return toolResult(status === 'running' ? '正在制作，请用 audio_workbench_task 查询 studio 任务。' :
+    status === 'done' ? '已完成，可在创作工作室回听和下载。' : '制作已停止。', details)
 }
 
 function synthesisResult(call, record) {

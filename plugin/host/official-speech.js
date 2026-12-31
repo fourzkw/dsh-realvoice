@@ -38,7 +38,7 @@ function unavailable(availability) {
   return availability?.reason === 'sign-in-required' ? signIn : 'DeepSeek 语音服务尚未就绪，请检查 DSH 的账号和网络设置。'
 }
 
-export function createOfficialSpeech(ctx, profile, resources) {
+export function createOfficialSpeech(ctx, _profile, resources) {
   function prepare(service, id, signal, options, priority = 'transcription') {
     const load = () => service.prepare(id, options)
     return resources && LOCAL_IDS.includes(id) ? resources.cold('sensevoice', signal, load, priority) : load()
@@ -77,18 +77,17 @@ export function createOfficialSpeech(ctx, profile, resources) {
   async function recognitionStatus() {
     const info = snapshot().providers.find(p => p.id === 'deepseek-asr' && p.location === 'cloud')
     if (!info) return undefined
-    const allowed = (await profile.get()).allowDeepSeekAsr
     const reason = unavailable(info.preparation)
     return {
       id: 'deepseek', name: 'DeepSeek 云端', variant: 'cloud', cloud: true, builtin: false,
       description: '录音将分段发送给 DeepSeek，按音频时长计费。语言自动识别。',
-      languages: ['auto'], available: !reason, loaded: !reason, reason, allowed,
+      languages: ['auto'], available: !reason, loaded: !reason, reason,
     }
   }
 
   async function recognition(engine, signal, priority = 'transcription') {
     const remote = engine === 'deepseek'
-    if (remote) signal = await profile.cloudSignal('asr', signal)
+    signal?.throwIfAborted()
     const service = ctx?.get?.('speechToText')
     const state = service?.snapshot()
     const providerId = remote ? 'deepseek-asr' : pickProviderId(state)
@@ -130,7 +129,6 @@ export function createOfficialSpeech(ctx, profile, resources) {
     const service = ctx?.get?.('textToSpeech')
     const state = service?.snapshot()
     const info = state?.providers?.find(p => p.id === 'deepseek-tts' && p.location === 'cloud')
-    const allowed = (await profile.get()).allowDeepSeekTts
     const sampleRate = info?.audio?.sampleRate
     const reason = (!info || state.selected !== info.id || info.audio?.encoding !== 'pcm-s16le'
         || !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 96000)
@@ -141,7 +139,7 @@ export function createOfficialSpeech(ctx, profile, resources) {
 
     async function *stream({ text, voice, signal }) {
       if (reason) throw new VoiceError('tts-unavailable', reason, 409)
-      signal = await profile.cloudSignal('tts', signal)
+      signal?.throwIfAborted()
       let total = 0
       try {
         const spec = service.resolve({ text, voice })
@@ -161,7 +159,7 @@ export function createOfficialSpeech(ctx, profile, resources) {
     }
     return {
       mode: 'deepseek', label: 'DeepSeek 云端', source: 'dsh', configured: Boolean(info), available: !reason,
-      allowed, remote: true, message: reason, models: [], speeds: [1], maxTextLength, voices, sampleRate, stream,
+      remote: true, message: reason, models: [], speeds: [1], maxTextLength, voices, sampleRate, stream,
       async synthesize(request) {
         const chunks = []
         for await (const bytes of stream(request)) chunks.push(bytes)

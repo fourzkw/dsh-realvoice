@@ -27,7 +27,7 @@
 | paraformer | `models/punc` | [iic/punc_ct-transformer_cn-en-common-vocab471067-large](https://modelscope.cn/models/iic/punc_ct-transformer_cn-en-common-vocab471067-large) |
 | nano | `models/nano` | [FunAudioLLM/Fun-ASR-Nano-2512](https://modelscope.cn/models/FunAudioLLM/Fun-ASR-Nano-2512) |
 
-每个所需目录应直接含有 `model.pt`。Nano 同时需要 `multilingual.tiktoken` 和 `Qwen3-0.6B` 的配置与分词文件。装好后，从 SKILL.md 所在目录运行目标命令，把占位参数换成实际绝对路径。测试 WAV 使用有清晰语音的 16 kHz 单声道 PCM16，例如用系统本地语音合成。
+每个所需目录应直接含有 `model.pt`。Nano 同时需要 `multilingual.tiktoken` 和 `Qwen3-0.6B` 的配置与分词文件。装好后，从 SKILL.md 所在目录运行目标命令，将 BOOTSTRAP 换成共享资料库的绝对路径，TEST.wav 换成合成测试样例的绝对路径。测试 WAV 使用有清晰语音的 16 kHz 单声道 PCM16，例如用系统本地语音合成。
 
 ```text
 node scripts/check.mjs paraformer "BOOTSTRAP" "TEST.wav"

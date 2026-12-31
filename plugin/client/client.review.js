@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
     function create({
       React, h, API, SPEEDS, LANGUAGES, LINE, styles, iconRefresh, PageTabs, forUse, VoiceToggle,
       ListeningResults, request, progressBar, statusLabel, displayText, formatDuration, formatClock,
-      formatBytes, voicePath, jsonPost,
+      voicePath, jsonPost, usePolling, useOnFocus,
     }) {
       const { useCallback, useEffect, useState, useMemo, useRef } = React
 
@@ -91,7 +91,11 @@ window.__ModuleLoader__.load({
         const [sample, setSample] = useState('1')
         const [confirm, setConfirm] = useState('')
         const pending = useRef(null)
+        const disclosure = useRef(null)
         const running = state?.status === 'running'
+        useEffect(() => {
+          if (disclosure.current && (running || error || state?.status === 'failed')) disclosure.current.open = true
+        }, [running, error, state?.status])
         const indexed = !!state?.completed
         const row = { ...styles.buttonRow, flexWrap: 'wrap', alignItems: 'center', marginTop: 5 }
         const hint = text => h('div', { style: styles.fieldHint }, text)
@@ -139,15 +143,16 @@ window.__ModuleLoader__.load({
               r.bandsDb.map(v => v ?? '—').join(' / ') + ' dB') : null)
         }
         const controls = Object.keys(names).filter(k => available[k])
-        return h('section', { style: { marginTop: 8, borderTop: '1px solid ' + LINE, paddingTop: 8 } },
-          h('strong', { style: { fontSize: 13 } }, '整段扫描与原声检索'),
+        return h('details', { ref: disclosure, style: styles.details },
+          h('summary', { style: styles.summary }, '整段扫描与原声检索',
+            state && state.status !== 'empty' ? ' · ' + phases[state.status] + (running && state.total ? ' ' + state.completed + '/' + state.total : '') : ''),
           hint('每段 30 秒，重叠 3 秒。事件与向量保存在本机，关闭面板后继续扫描。'),
           state ? hint(phases[state.status] + (state.total ? ' · ' + state.completed + ' / ' + state.total +
             ' 段 · 已覆盖 ' + stamp(state.coveredMs) + ' · ' + state.eventCount + ' 个事件' : '')) : null,
           state?.total ? h('progress', { style: { width: '100%', height: 5 }, value: state.coveredMs, max: state.durationMs,
             'aria-label': '扫描进度' }) : null,
-          !running && state ? h('details', { open: state.status === 'empty' || undefined },
-            h('summary', { style: styles.fieldHint }, '扫描选项 · 修改后需重新扫描'),
+          !running && state ? h('details', null,
+            h('summary', { style: styles.summary }, '扫描选项 · 修改后需重新扫描'),
             h('div', { style: row }, controls.map(k => h('label', { key: k, style: styles.fieldHint },
               h('input', { type: 'checkbox', checked: !!options[k], disabled: !!op,
                 onChange: e => setOptions({ ...options, [k]: e.target.checked }) }), names[k]))),
@@ -237,7 +242,10 @@ window.__ModuleLoader__.load({
         const cue = (ms, title, key) => h('button', { type: 'button', key, onClick: () => seekTo(ms),
           style: { ...styles.linkButton, display: 'block', fontSize: 12, textAlign: 'left', lineHeight: 1.7,
             whiteSpace: 'normal', overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' } }, title)
-        const action = (label, click, disabled) => h('button', { type: 'button', style: styles.button, disabled: busy || disabled, onClick: click }, label)
+        const action = (label, click, disabled, primary = false) => h('button', {
+          type: 'button', style: { ...(primary ? styles.primaryButton : styles.button), ...(busy || disabled ? styles.disabled : {}) },
+          disabled: busy || disabled, onClick: click,
+        }, label)
         return h('div', { style: { borderBottom: '1px solid ' + LINE, padding: '6px 2px' } },
           !status && !error ? h('div', { style: styles.muted }, '正在读取分析能力…') : null,
           status ? h('div', { style: { padding: '4px 0 8px' } },
@@ -249,20 +257,23 @@ window.__ModuleLoader__.load({
             h('input', { style: { ...styles.input, width: '100%', boxSizing: 'border-box', margin: '6px 0' },
               'aria-label': '分析问题或检索词', maxLength: 240, value: query, disabled: busy,
               placeholder: '提问或查找，例如「哪里有两人同时说话」', onChange: e => { onReview({ query: e.target.value }); setResult(null) } }),
-            h('div', { style: styles.fieldHint }, '综合测量、转写和可用的分类与分段。没有已保存转写时，在本机识别所选片段。'),
-            status.configured && !status.summaryOnly ? h(VoiceToggle, { value: relisten, label: '自动复听核对', disabled: busy,
-              hint: '根据证据差异或模型请求，最多复听两处，合计不超过 15 秒。',
-              onChange: relisten => onReview({ relisten }) }) : h('div', { style: styles.fieldHint },
-              status.configured ? status.model + ' 只返回片段摘要，不自动复听。可缩短片段再提问。' : status.reason),
-            h('div', { style: { ...styles.buttonRow, flexWrap: 'wrap', margin: '8px 0' } },
-              status.configured ? action('本机原声分析', () => view('listen')) : null,
-              action('本机证据分析', () => view('scene')),
-              action('说话人分段', () => view('speakers'), !status.speakers),
+            !status.configured || status.summaryOnly ? h('div', { style: styles.fieldHint },
+              status.configured ? status.model + ' 只返回片段摘要，不自动复听。可缩短片段再提问。' : status.reason) : null,
+            h('div', { style: { ...styles.buttonRow, margin: '8px 0' } },
+              status.configured ? action('本机原声分析', () => view('listen'), false, true) : null,
+              action('本机证据分析', () => view('scene'), false, !status.configured),
               action('查关键词', () => search('keyword'), !query.trim()),
-              action('按语义查找', () => search('semantic'), !status.semantic || !query.trim()),
               busy ? h('button', { type: 'button', style: styles.linkButton, onClick: cancel }, '取消分析') : null),
-            !status.speakers || !status.semantic ? h('div', { style: styles.fieldHint },
-              [!status.speakers && '说话人分段', !status.semantic && '语义检索'].filter(Boolean).join('、') + '需另配本机模型。') : null,
+            h('details', null,
+              h('summary', { style: styles.summary }, '更多分析与检索选项'),
+              h('div', { style: styles.fieldHint }, '证据分析结合测量、转写和可用的分类结果。无转写时在本机识别选段。'),
+              status.configured && !status.summaryOnly ? h(VoiceToggle, { value: relisten, label: '自动复听核对', disabled: busy,
+                hint: '最多复听两处，合计不超过 15 秒。', onChange: relisten => onReview({ relisten }) }) : null,
+              h('div', { style: styles.buttonRow },
+                action('说话人分段', () => view('speakers'), !status.speakers),
+                action('按语义查找', () => search('semantic'), !status.semantic || !query.trim())),
+              !status.speakers || !status.semantic ? h('div', { style: styles.fieldHint },
+                [!status.speakers && '说话人分段', !status.semantic && '语义检索'].filter(Boolean).join('、') + '需另配本机模型。') : null),
             busy ? h('span', { role: 'status', style: styles.fieldHint }, '正在分析…') : null,
             result?.hits ? h('div', null,
               h('div', { style: styles.fieldHint }, result.scope + ' 本页 ' + result.hits.length + ' 个结果。'),
@@ -280,26 +291,25 @@ window.__ModuleLoader__.load({
 
       function TranscriptPane(props) {
         const {
-          transcript, transcriptStatus, transcribeTask, speech, provider, preparing,
+          transcript, transcriptStatus, transcribeTask,
           activeTask, progress, query, setQuery, language, setLanguage,
           engine, setEngine, engines, selectedEngine, engineReady, asrStatus,
           engineBusy, loadAsrEngine, loadSpeech, checkAsrEngine, onConfigureEngine,
           startTranscribe, cancelTranscribe, activeSegmentId, seekTo, filteredSegments,
-          editingId, setEditingId, draft, setDraft, saveSegment,
+          edit, setEdit, saveSegment,
           recordingId, onSendToTts,
         } = props
-        const status = transcript?.status || transcriptStatus?.status || 'none'
-        const external = Boolean(selectedEngine) && !selectedEngine.builtin
-        const providerPhase = preparing || provider?.preparation?.phase || 'unprepared'
+        const status = activeTask ? 'running' : transcript?.status || transcriptStatus?.status || 'none'
+        const revision = Number(transcript?.revision || 1)
+        const conflict = edit && edit.recordingId === recordingId && edit.expectedRevision !== revision
         const canRetry = ['failed', 'cancelled', 'interrupted', 'none'].includes(status)
         const disabled = activeTask || !engineReady
         const total = transcript?.segments?.length || 0
         const matched = filteredSegments.length
-        const cloud = Boolean(selectedEngine?.cloud)
-        const autoLanguage = cloud || selectedEngine?.extension || (selectedEngine?.custom && selectedEngine.managed)
-        const retryId = transcribeTask?.phase === 'failed' && transcribeTask.engine === engine && !cloud
+        const autoLanguage = selectedEngine?.extension || (selectedEngine?.custom && selectedEngine.managed)
+        const retryId = transcribeTask?.phase === 'failed' && transcribeTask.engine === engine
           && transcribeTask.language === (autoLanguage ? 'auto' : language) ? transcribeTask.requestId : undefined
-        const engineMissing = external && !cloud && !engineReady
+        const engineMissing = selectedEngine && !engineReady
         const localService = engine === 'local-asr' || selectedEngine?.custom || selectedEngine?.missing
         const engineCold = (selectedEngine?.funasr || selectedEngine?.extension || selectedEngine?.managed) && engineReady && !selectedEngine.loaded
 
@@ -307,32 +317,33 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.toolbar },
             h('span', { style: { ...styles.badge, ...badgeStyleOf(status) } }, statusLabel(status)),
             transcript ? h('span', { style: styles.muted }, `r${transcript.textRevision || 1} · ${total} 段`) : null,
+            status === 'done' && transcript?.engine ? h('span', {
+              style: { ...styles.muted, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+              title: '当前转写引擎：' + transcript.engine,
+            }, transcript.engine) : null,
             !engineMissing ? h('button', { type: 'button', style: styles.linkButton, onClick: onConfigureEngine }, '识别模型') : null,
-            h('span', { style: styles.spacer }),
-            h('select', {
-              style: { ...styles.select, flex: '1 1 162px', minWidth: 0, maxWidth: 260 }, value: engine || 'sensevoice',
-              disabled: activeTask, 'aria-label': '转写引擎',
-              title: selectedEngine?.description || '',
-              onChange: (event) => {
-                setEngine(event.target.value)
-              },
-            }, engines.map((item) => h('option', { key: item.id, value: item.id }, item.builtin ? item.name : `${item.name}${item.available || item.unchecked || item.missing ? '' : item.cloud || item.managed ? '（未就绪）' : '（未配置）'}`))),
-            h('select', {
-              style: { ...styles.select, flex: 'none', width: 70 }, value: autoLanguage ? 'auto' : language,
-              disabled: Boolean(activeTask || autoLanguage), 'aria-label': '转写语言',
-              onChange: (event) => setLanguage(event.target.value),
-            }, LANGUAGES.map(([value, label]) => h('option', { key: value, value }, label))),
-            activeTask
-              ? h('button', { type: 'button', style: styles.button, onClick: () => void cancelTranscribe() }, '取消')
-              : h('button', {
-                  type: 'button', style: { ...styles.primaryButton, ...(disabled ? styles.disabled : {}) }, disabled,
-                  onClick: () => void startTranscribe(retryId),
-                }, retryId ? '重试转写' : status === 'done' ? '重新转写' : '开始转写'),
+            h('div', { style: { ...styles.row, flex: '1 1 310px', minWidth: 0, maxWidth: 414, marginLeft: 'auto' } },
+              h('select', {
+                style: { ...styles.select, flex: 1, minWidth: 0, textOverflow: 'ellipsis' }, value: engine || 'zipformer',
+                disabled: activeTask, 'aria-label': '转写引擎',
+                title: selectedEngine?.description || '',
+                onChange: (event) => {
+                  setEngine(event.target.value)
+                },
+              }, engines.map((item) => h('option', { key: item.id, value: item.id }, `${item.name}${item.available || item.unchecked || item.missing ? '' : item.managed ? '（未就绪）' : '（未配置）'}`))),
+              h('select', {
+                style: { ...styles.select, flex: 'none', width: 70 }, value: autoLanguage ? 'auto' : language,
+                disabled: Boolean(activeTask || autoLanguage), 'aria-label': '转写语言',
+                onChange: (event) => setLanguage(event.target.value),
+              }, LANGUAGES.map(([value, label]) => h('option', { key: value, value }, label))),
+              activeTask
+                ? h('button', { type: 'button', style: styles.button, onClick: () => void cancelTranscribe() }, '取消')
+                : h('button', {
+                    type: 'button', style: { ...styles.primaryButton, ...(disabled ? styles.disabled : {}) }, disabled,
+                    onClick: () => void startTranscribe(retryId),
+                  }, retryId ? '重试转写' : status === 'done' ? '重新转写' : '开始转写'),
+            ),
           ),
-          cloud ? h('div', { style: styles.noticeCard },
-            engineReady ? '开始后会将录音发送给 DeepSeek 识别，可能产生费用。' : selectedEngine.reason || '云端识别暂不可用。',
-            !engineReady ? h('button', { type: 'button', style: styles.linkButton, onClick: loadSpeech }, '重新检测') : null,
-          ) : null,
           engineMissing
             ? h('div', { style: styles.card },
                 h('div', { style: styles.cardTitle }, `${selectedEngine?.name || engine} 未就绪`),
@@ -377,40 +388,25 @@ window.__ModuleLoader__.load({
           selectedEngine?.funasr && engineReady && asrStatus?.summary
             ? h('div', { style: { ...styles.muted, padding: '2px 2px 0' } }, asrStatus.summary)
             : null,
-          !external && !provider
-            ? h('div', { style: styles.card }, h('div', { style: styles.cardTitle }, '本地转写未启用'), h('div', { style: styles.muted }, '未找到插件专用 SenseVoice 服务，请检查 DSH 版本及插件加载情况。'))
-            : !external && providerPhase === 'downloading'
-              ? h('div', { style: styles.card },
-                  h('div', { style: styles.cardTitle }, '正在准备本地模型'),
-                  h('div', { style: styles.muted }, `${provider.preparation?.resource || 'model'} · ${formatBytes(provider.preparation?.completedBytes || 0)} / ${formatBytes(provider.preparation?.totalBytes || 0)}`),
-                  progressBar(Number(provider.preparation?.completedBytes || 0) / Math.max(1, Number(provider.preparation?.totalBytes || 1))),
-                )
-              : !external && providerPhase === 'failed'
-                ? h('div', { style: styles.card }, h('div', { style: styles.cardTitle }, '本地模型准备失败'), h('div', { style: styles.inlineError }, provider.preparation?.message || '请重试'))
-                : null,
           activeTask ? h('div', { style: styles.card },
-            h('div', { style: styles.cardTitle }, `正在转写 · ${phaseLabel(transcribeTask.phase)}${transcribeTask.engine && transcribeTask.engine !== 'sensevoice' ? ` · ${engineLabelOf(engines, transcribeTask.engine)}` : ''}`),
+            h('div', { style: styles.cardTitle }, `正在转写 · ${phaseLabel(transcribeTask.phase)}${transcribeTask.engine ? ` · ${engineLabelOf(engines, transcribeTask.engine)}` : ''}`),
             progressBar(progress),
             h('div', { style: styles.muted }, engine === 'local-asr' || selectedEngine?.runtime === 'http' ? '正在逐段请求本机转写服务，耗时取决于服务响应速度。'
-              : cloud ? '正在分段发送给 DeepSeek 识别。'
-                : external ? '正在使用所选识别引擎转写。'
-                  : '首次使用可能需要下载约 239 MB 的 SenseVoice INT8 模型。'),
+              : '正在使用所选识别引擎转写。'),
           ) : null,
           !activeTask && (transcribeTask?.error || transcript?.error)
             ? h('div', { style: styles.card }, h('div', { style: styles.inlineError }, transcribeTask?.error || transcript.error))
             : null,
+          conflict ? h('div', { style: styles.noticeCard, role: 'alert' },
+            '转写已更新。请复制需要的文字，再按新版校对。',
+            h('textarea', { style: styles.textarea, rows: 2, readOnly: true, value: edit.text, 'aria-label': '未保存的校对稿' }),
+            h('button', { type: 'button', style: styles.linkButton, onClick: () => setEdit(null) }, '关闭旧稿')) : null,
           status === 'done' && transcript
             ? h('div', null,
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 } },
-                  transcript.engine
-                    ? h('span', {
-                        style: { ...styles.muted, flex: 'none', maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-                        title: `当前转写引擎：${transcript.engine}`,
-                      }, transcript.engine)
-                    : null,
                   h('input', {
                     style: { ...styles.input, flex: 1 },
-                    placeholder: '搜索转写内容…', value: query,
+                    'aria-label': '搜索转写内容', placeholder: '搜索转写内容…', value: query,
                     onChange: (event) => setQuery(event.target.value),
                   }),
                   query.trim()
@@ -423,7 +419,7 @@ window.__ModuleLoader__.load({
                 filteredSegments.length === 0
                   ? h('div', { style: styles.muted }, '没有匹配的段落。')
                   : filteredSegments.map((segment) => {
-                      const isEditing = editingId === segment.id
+                      const isEditing = !conflict && edit?.recordingId === recordingId && edit.segmentId === segment.id
                       const isActive = segment.id === activeSegmentId
                       return h('div', {
                         key: segment.id,
@@ -438,16 +434,16 @@ window.__ModuleLoader__.load({
                           isEditing
                             ? h('div', null,
                                 h('textarea', {
-                                  style: styles.textarea, rows: 2, value: draft, autoFocus: true,
-                                  onChange: (event) => setDraft(event.target.value),
+                                  style: styles.textarea, rows: 2, value: edit.text, autoFocus: true,
+                                  onChange: (event) => setEdit({ ...edit, text: event.target.value }),
                                   onKeyDown: (event) => {
-                                    if (event.key === 'Escape') { setEditingId(''); setDraft('') }
-                                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void saveSegment(segment)
+                                    if (event.key === 'Escape') setEdit(null)
+                                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void saveSegment()
                                   },
                                 }),
                                 h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
-                                  h('button', { type: 'button', style: styles.primaryButton, onClick: () => void saveSegment(segment) }, '保存'),
-                                  h('button', { type: 'button', style: styles.ghostButton, onClick: () => { setEditingId(''); setDraft('') } }, '取消'),
+                                  h('button', { type: 'button', style: styles.primaryButton, onClick: () => void saveSegment() }, '保存'),
+                                  h('button', { type: 'button', style: styles.ghostButton, onClick: () => setEdit(null) }, '取消'),
                                 ),
                               )
                             : h('div', null, displayText(segment)),
@@ -458,7 +454,8 @@ window.__ModuleLoader__.load({
                         h('div', { style: styles.segActions },
                           h('button', {
                             type: 'button', style: styles.tinyButton, title: '校对这一段',
-                            onClick: () => { setEditingId(segment.id); setDraft(displayText(segment)) },
+                            disabled: !!conflict || isEditing,
+                            onClick: () => setEdit({ recordingId, segmentId: segment.id, expectedRevision: revision, text: displayText(segment) }),
                           }, '校对'),
                           onSendToTts
                             ? h('button', {
@@ -492,6 +489,7 @@ window.__ModuleLoader__.load({
       function Player({ recording, seekRequest, onSeekHandled, speed, onSpeedChange, onProgress }) {
         const audioRef = useRef(null)
         const canvasRef = useRef(null)
+        const waveProgress = useRef(0)
         const [playing, setPlaying] = useState(false)
         const [time, setTime] = useState(0)
         const [playerError, setPlayerError] = useState('')
@@ -511,14 +509,23 @@ window.__ModuleLoader__.load({
         }, [speed, recording.id])
 
         useEffect(() => {
-          drawWave(canvasRef.current, recording.peaks, Math.min(1, time / duration))
+          waveProgress.current = time / duration
+          drawWave(canvasRef.current, recording.peaks, waveProgress.current)
         }, [recording.peaks, time, duration])
 
         useEffect(() => {
-          const onResize = () => drawWave(canvasRef.current, recording.peaks, Math.min(1, time / duration))
-          window.addEventListener('resize', onResize)
-          return () => window.removeEventListener('resize', onResize)
-        }, [recording.peaks, time, duration])
+          const canvas = canvasRef.current
+          if (!canvas) return
+          const redraw = () => drawWave(canvas, recording.peaks, waveProgress.current)
+          const theme = window.matchMedia('(prefers-color-scheme: dark)')
+          const observer = new ResizeObserver(redraw)
+          observer.observe(canvas)
+          theme.addEventListener('change', redraw)
+          return () => {
+            observer.disconnect()
+            theme.removeEventListener('change', redraw)
+          }
+        }, [recording.peaks])
 
         useEffect(() => {
           if (!seekRequest) return
@@ -561,10 +568,6 @@ window.__ModuleLoader__.load({
         }, [duration, onProgress, recording.id])
 
         return h('div', { style: styles.player },
-          h('div', { style: styles.playerHead },
-            h('div', { style: styles.playerTitle, title: recording.title }, recording.title),
-            h('span', { style: styles.playerMeta }, formatDuration(recording.durationMs)),
-          ),
           h('div', { style: styles.waveWrap },
             h('canvas', {
               ref: canvasRef,
@@ -644,8 +647,7 @@ window.__ModuleLoader__.load({
 
       const playbackPositions = new Map()
       function ReviewWorkspace({ sessionId, selectedId, setSelectedId, selected, setPage, review, setReview,
-        recordings, loaded, registry, engine, setEngine, confirmUpload, openModels, openTtsWithSegment, setError, rootInfo }) {
-        const requestJson = request
+        recordings, loaded, registry, engine, setEngine, openModels, openTtsWithSegment, setError, rootInfo }) {
         const currentReview = review.recordingId === selectedId && review.sessionId === sessionId ? review : {}
         const showTranscript = !currentReview.tab || currentReview.tab === 'transcript'
         const [transcript, setTranscript] = useState(null)
@@ -656,8 +658,9 @@ window.__ModuleLoader__.load({
         const [language, setLanguage] = useState('auto')
         const [engineBusy, setEngineBusy] = useState('')
         const [query, setQuery] = useState('')
-        const [editingId, setEditingId] = useState('')
-        const [draft, setDraft] = useState('')
+        // A focus refresh can replace the transcript while a correction is open.
+        const [edit, setEdit] = useState(null)
+        const selection = useRef(0)
         const [seekRequest, setSeekRequest] = useState(null)
         const [activeMs, setActiveMs] = useState(0)
         const [speed, setSpeed] = useState(1)
@@ -665,7 +668,7 @@ window.__ModuleLoader__.load({
           if (!selectedId) return
           const sequence = ++transcriptRequest.current
           try {
-            const body = await requestJson(`/transcript?id=${encodeURIComponent(selectedId)}`)
+            const body = await request(`/transcript?id=${encodeURIComponent(selectedId)}`)
             if (sequence !== transcriptRequest.current) return
             setTranscript(body?.transcript || null)
             setTranscriptStatus(body?.status || { status: 'none' })
@@ -673,18 +676,18 @@ window.__ModuleLoader__.load({
           } catch (readError) {
             if (sequence === transcriptRequest.current) setError(readError?.message || String(readError))
           }
-        }, [requestJson, selectedId])
+        }, [selectedId])
 
         const speechRequest = useRef(0)
         const loadSpeech = useCallback(async () => {
           const sequence = ++speechRequest.current
           try {
-            const body = await requestJson('/speech?engine=' + encodeURIComponent(engine))
+            const body = await request('/speech?engine=' + encodeURIComponent(engine))
             if (sequence === speechRequest.current) setSpeech(body)
           } catch {
             if (sequence === speechRequest.current) setSpeech(null)
           }
-        }, [requestJson, engine])
+        }, [engine])
 
         useEffect(() => {
           if (showTranscript) void loadSpeech()
@@ -695,50 +698,40 @@ window.__ModuleLoader__.load({
           setTranscript(null)
           setTranscriptStatus({ status: 'none' })
           setTranscribeTask(null)
-          setEditingId('')
+          setEdit(null)
           setQuery('')
           setActiveMs(0)
           setSeekRequest(null)
           if (selectedId) void loadTranscript()
+          return () => { ++selection.current; ++transcriptRequest.current }
         }, [selectedId, rootInfo?.path, loadTranscript])
 
-        useEffect(() => {
-          if (!selectedId) return undefined
-          const active = transcript?.status === 'running'
-            || transcriptStatus?.status === 'running'
-            || (transcribeTask && !['done', 'failed', 'cancelled', 'interrupted'].includes(transcribeTask.phase))
-          if (!active) return undefined
-          const timer = setInterval(() => { void loadTranscript() }, 900)
-          return () => clearInterval(timer)
-        }, [selectedId, transcript?.status, transcriptStatus?.status, transcribeTask, loadTranscript])
-
-        useEffect(() => {
-          if (!showTranscript) return
-          const active = transcribeTask && !['done', 'failed', 'cancelled', 'interrupted'].includes(transcribeTask.phase)
-          const phase = transcribeTask?.phase || providerOf(speech)?.preparation?.phase
-          if (!active && (!phase || !['preparing', 'downloading', 'checking', 'loading', 'waking', 'cancelling'].includes(phase))) return undefined
-          const timer = setInterval(() => { void loadSpeech() }, 900)
-          return () => clearInterval(timer)
-        }, [showTranscript, transcribeTask, speech, loadSpeech])
+        const activeTask = Boolean(transcribeTask && !['done', 'failed', 'cancelled', 'interrupted'].includes(transcribeTask.phase))
+        const phase = transcribeTask?.phase
+        const preparingEngine = ['preparing', 'downloading', 'checking', 'loading', 'waking', 'cancelling'].includes(phase)
+        usePolling(Boolean(selectedId) && (activeTask || transcript?.status === 'running' || transcriptStatus?.status === 'running'), loadTranscript)
+        usePolling(showTranscript && (activeTask || preparingEngine), loadSpeech)
+        useOnFocus(loadTranscript)
 
         const startTranscribe = useCallback(async retryId => {
           if (!selectedId) return
+          const current = selection.current
           setError('')
           try {
-            if (engine === 'deepseek' && !await confirmUpload('asr')) return
-            const body = await requestJson('/transcribe', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(retryId ? { id: selectedId, retryId } : { id: selectedId, language: engine === 'deepseek' ? 'auto' : language, engine }),
-            })
+            const input = retryId ? { id: selectedId, retryId }
+              : { id: selectedId, language, engine }
+            const body = await request('/transcribe', jsonPost(input))
+            if (current !== selection.current) return
+            ++transcriptRequest.current
             setTranscribeTask(body?.task || { phase: 'preparing', progress: 0 })
             setTranscriptStatus({ status: 'running' })
             void loadSpeech()
           } catch (startError) {
+            if (current !== selection.current) return
             setError(startError?.message || String(startError))
             void loadSpeech()
           }
-        }, [confirmUpload, engine, language, loadSpeech, requestJson, selectedId])
+        }, [engine, language, loadSpeech, selectedId])
 
         // External FunASR engines load a GB-scale model on first use. Loading it
         // explicitly keeps the first transcription from looking stuck, and the
@@ -749,81 +742,69 @@ window.__ModuleLoader__.load({
           setError('')
           setEngineBusy(engine)
           try {
-            await requestJson(custom ? '/voice/models' : '/asr/warmup', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(custom ? { action: 'prepare', model: engine } : { engine }),
-            })
+            await request(custom ? '/voice/models' : '/asr/warmup',
+              jsonPost(custom ? { action: 'prepare', model: engine } : { engine }))
           } catch (warmError) {
             setError(warmError?.message || String(warmError))
           } finally {
             setEngineBusy('')
             void loadSpeech()
           }
-        }, [engine, loadSpeech, requestJson])
+        }, [engine, loadSpeech])
 
         const checkAsrEngine = useCallback(async () => {
           setError('')
           setEngineBusy('check')
           try {
-            await requestJson('/asr/check', { method: 'POST' })
+            await request('/asr/check', { method: 'POST' })
           } catch (checkError) {
             setError(checkError?.message || String(checkError))
           } finally {
             setEngineBusy('')
             void loadSpeech()
           }
-        }, [loadSpeech, requestJson])
+        }, [loadSpeech])
 
         const cancelTranscribe = useCallback(async () => {
           if (!selectedId) return
           try {
-            await requestJson('/transcribe/cancel', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ id: selectedId }),
-            })
+            await request('/transcribe/cancel', jsonPost({ id: selectedId }))
           } catch (cancelError) {
             setError(cancelError?.message || String(cancelError))
           }
-        }, [requestJson, selectedId])
+        }, [selectedId])
 
-        const saveSegment = useCallback(async (segment) => {
-          if (!transcript) return
+        const saveSegment = useCallback(async () => {
+          if (!edit || edit.recordingId !== selectedId || edit.expectedRevision !== Number(transcript?.revision || 1)) return
+          const current = selection.current
           try {
-            const body = await requestJson('/segment', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                recordingId: transcript.recordingId, segmentId: segment.id,
-                text: draft, expectedRevision: Number(transcript.revision || 1),
-              }),
-            })
-            setTranscript(body?.transcript || transcript)
-            setEditingId('')
-            setDraft('')
+            const body = await request('/segment', jsonPost(edit))
+            if (current !== selection.current) return
+            ++transcriptRequest.current
+            setTranscript(previous => previous?.revision > body.transcript.revision ? previous : body.transcript)
+            setEdit(previous => previous === edit ? null : previous)
+            setError('')
           } catch (saveError) {
+            if (current !== selection.current) return
             setError(saveError?.message || String(saveError))
+            void loadTranscript()
           }
-        }, [draft, requestJson, transcript])
+        }, [edit, selectedId, transcript, loadTranscript])
 
         const seekTo = useCallback((ms) => {
           setSeekRequest({ seconds: Math.max(0, ms / 1000), nonce: Date.now(), recordingId: selectedId })
         }, [selectedId])
 
-        const provider = providerOf(speech)
         const engines = forUse(registry?.asr, 'transcribe').map(item => {
           const status = speech?.engines?.find(row => row.id === item.id)
-          return { ...status, ...item, builtin: item.id === 'sensevoice', available: Boolean(status?.available) }
+          return { ...status, ...item, available: Boolean(status?.available) }
         })
         if (registry && !engines.some(row => row.id === engine)) {
           engines.push({ id: engine, name: '原引擎不可用，请重新选择', available: false, missing: true })
         }
         const selectedEngine = engines.find((item) => item.id === engine)
-        const engineReady = selectedEngine?.builtin ? Boolean(provider) : Boolean(selectedEngine?.available)
+        const engineReady = Boolean(selectedEngine?.available)
         const asrStatus = speech?.asr || null
-        const preparing = provider?.preparation?.phase
-        const activeTask = transcribeTask && !['done', 'failed', 'cancelled', 'interrupted'].includes(transcribeTask.phase)
         const progress = activeTask ? Number(transcribeTask.progress || 0) : 0
         const segmentList = transcript?.segments || []
         const filteredSegments = useMemo(() => {
@@ -838,24 +819,16 @@ window.__ModuleLoader__.load({
           }
           return current
         }, [activeMs, segmentList])
-        useEffect(() => {
-          const refresh = () => { if (!document.hidden) void loadTranscript() }
-          window.addEventListener('focus', refresh)
-          document.addEventListener('visibilitychange', refresh)
-          return () => {
-            window.removeEventListener('focus', refresh)
-            document.removeEventListener('visibilitychange', refresh)
-          }
-        }, [loadTranscript])
         return h('div', { style: styles.body },
           selected
             ? h('div', { style: styles.review },
                 h('div', { style: styles.reviewBar },
                   h('select', {
-                    style: { ...styles.select, flex: 1, minWidth: 0 },
-                    value: selectedId, 'aria-label': '切换录音',
+                    style: { ...styles.select, flex: 1, minWidth: 0, textOverflow: 'ellipsis' },
+                    value: selectedId, title: selected.title, 'aria-label': '切换录音',
                     onChange: (event) => setSelectedId(event.target.value),
                   }, recordings.map((recording) => h('option', { key: recording.id, value: recording.id }, recording.title))),
+                  h('span', { style: styles.playerMeta }, formatDuration(selected.durationMs)),
                   h('button', {
                     type: 'button', style: styles.iconButton, title: '刷新当前录音',
                     onClick: () => void loadTranscript(),
@@ -877,12 +850,12 @@ window.__ModuleLoader__.load({
                     recordingId: selectedId, sessionId, ...patch,
                   })),
                   onConfigureAnalysis: () => openModels('understanding'),
-                  transcript, transcriptStatus, transcribeTask, speech, provider, preparing,
+                  transcript, transcriptStatus, transcribeTask,
                   activeTask, progress, query, setQuery, language, setLanguage,
                   engine, setEngine, engines, selectedEngine, engineReady, asrStatus,
                   engineBusy, loadAsrEngine, loadSpeech, checkAsrEngine, onConfigureEngine: () => openModels('asr', engine),
                   startTranscribe, cancelTranscribe, activeSegmentId, seekTo, filteredSegments,
-                  editingId, setEditingId, draft, setDraft, saveSegment,
+                  edit, setEdit, saveSegment,
                   recordingId: selected.id, onSendToTts: openTtsWithSegment,
                   activeMs, durationMs: selected.durationMs, sessionId,
                 }),
@@ -899,11 +872,6 @@ window.__ModuleLoader__.load({
                 ),
               ),
         )
-      }
-
-      function providerOf(speech) {
-        if (!speech?.providers || speech.providers.length === 0) return null
-        return speech.providers.find((provider) => provider.id === speech.providerId) || null
       }
 
       function badgeStyleOf(status) {
@@ -931,7 +899,7 @@ window.__ModuleLoader__.load({
         if (found) return found.name
         if (id === 'paraformer') return 'SeACo-Paraformer'
         if (id === 'nano') return 'Fun-ASR-Nano'
-        return id || 'SenseVoice'
+        return id || '转写引擎'
       }
 
       function exportUrl(recordingId, format) {
@@ -956,8 +924,8 @@ window.__ModuleLoader__.load({
         const context = canvas.getContext('2d')
         if (!context) return
         const computed = getComputedStyle(canvas)
-        const activeColor = computed.getPropertyValue('--dsw-alias-label-secondary').trim() || '#646a73'
-        const idleColor = computed.getPropertyValue('--dsw-alias-border-l3').trim() || 'rgba(0, 0, 0, 0.12)'
+        const activeColor = computed.getPropertyValue('--dsw-alias-link').trim() || '#4176e6'
+        const idleColor = computed.getPropertyValue('--dsw-alias-label-tertiary').trim() || '#8f959e'
         context.setTransform(dpr, 0, 0, dpr, 0, 0)
         context.clearRect(0, 0, width, height)
 
@@ -988,8 +956,12 @@ window.__ModuleLoader__.load({
           const barHeight = Math.max(2, amplitude * (height - 6))
           const x = i * slot + (slot - barWidth) / 2
           const y = (height - barHeight) / 2
-          context.fillStyle = i * slot <= playedUntil ? activeColor : idleColor
+          context.fillStyle = i * slot < playedUntil ? activeColor : idleColor
           context.fillRect(x, y, barWidth, barHeight)
+        }
+        if (playedUntil > 0) {
+          context.fillStyle = activeColor
+          context.fillRect(Math.min(width - 2, Math.round(playedUntil)), 0, 2, height)
         }
       }
 

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
+import { resolveHome } from '../../../mcp/home.js'
 import { extensions, extensionIds } from '../../../host/model-catalog.js'
 import { isFile, localEnv, runtimeFromConfig } from '../../../host/local-runtime.js'
 import { resolveModel } from '../../../host/model-files.js'
@@ -82,13 +83,14 @@ async function main() {
     archive: { type: 'string' }, commit: { type: 'boolean' }, help: { type: 'boolean' },
   } })
   const [id] = positionals
-  const { root, bootstrap, archive } = values
+  const { root, archive } = values
   if (values.help) {
-    console.log('node models.mjs <' + extensionIds.join('|') + '> --root <absolute> --bootstrap <absolute> [--install [--archive <absolute>]] [--commit]')
+    console.log('node models.mjs <' + extensionIds.join('|') + '> --root <absolute> [--bootstrap <absolute>] [--install [--archive <absolute>]] [--commit]')
     return
   }
-  if (positionals.length !== 1 || !extensionIds.includes(id) || !root || !bootstrap || !path.isAbsolute(root) || !path.isAbsolute(bootstrap)
+  if (positionals.length !== 1 || !extensionIds.includes(id) || !root || values.bootstrap === '' || !path.isAbsolute(root)
     || (archive != null && (!values.install || !archives[id] || !path.isAbsolute(archive)))) fail('参数无效，使用 --help 查看用法。')
+  const bootstrap = resolveHome(values.bootstrap)
   const file = path.join(bootstrap, 'models-v1.json')
   const previous = await read(file)
   const legacy = previous === undefined ? await read(path.join(bootstrap, 'realvoice.json')) : null

@@ -8,6 +8,7 @@ import { classifySpeech } from '../host/voice-call.js'
 import { parseCanonicalWav } from '../host/speech.js'
 
 const client = await readFile(new URL('../client/index.js', import.meta.url), 'utf8')
+const shared = await readFile(new URL('../client/client.ui.js', import.meta.url), 'utf8')
 const event = (type, data = {}) => ({ type, data: { turn: 1, ...data } })
 const reply = (text, id = 'a1') => ({
   ...event('assistant/message', { message: { id, content: [
@@ -38,7 +39,16 @@ async function mount(t, preferences = {}, custom = {}) {
     addEventListener(name, cb) { listeners.set(name, cb) },
     removeEventListener(name) { listeners.delete(name) },
   }
-  const window = { document, confirm: custom.confirm, __ModuleLoader__: { load(def) { exported = def.factory(() => React) } } }
+  let ui, chunk
+  const window = { document, confirm: custom.confirm, __ModuleLoader__: { load(def) {
+    if (def.chunk) { chunk = def.factory(); return }
+    const require = () => React
+    require.async = async name => {
+      assert.equal(name, './client.ui.js')
+      return { create: args => (ui = chunk.create(args)) }
+    }
+    exported = def.factory(require)
+  } } }
   class AudioContext {
     constructor(options) { this.currentTime = 0; this.sampleRate = options?.sampleRate || 48000; this.state = 'running' }
     async resume() { this.state = 'running' }
@@ -151,16 +161,15 @@ async function mount(t, preferences = {}, custom = {}) {
       default: throw new Error('unexpected call')
     }
   }
-  const instrumented = client.replace('inject: [\'slots\',', 'voice: id => voiceRuntime.for(id), VoiceControls, inject: [\'slots\',')
-  runInNewContext(instrumented, {
-    window, document, navigator, fetch, URL, crypto: { randomUUID }, AudioContext,
+  runInNewContext(shared + '\n' + client, {
+    window, document, navigator, fetch, URL, URLSearchParams, crypto: { randomUUID }, AudioContext,
     AbortController, Blob, setTimeout, clearTimeout,
   })
-  exported.apply(ctx)
+  await exported.apply(ctx)
   for (const name of ['input.activity', 'chat.assistant-actions']) {
     assert.equal(slots.has('conversation.' + name), false, 'must not duplicate the native voice controls')
   }
-  const voice = exported.voice('demo')
+  const voice = ui.voiceRuntime.for('demo')
   if (!custom.composerOnly) {
     effects.push(voice.attachPanel())
     voice.useNativeOutput(false)
@@ -193,7 +202,7 @@ async function mount(t, preferences = {}, custom = {}) {
     if (button()['aria-label'] === label) return button().onClick()
     const dock = buttons(render(), label)
     if (dock) return dock.onClick()
-    return buttons(exported.VoiceControls({ voice, state: voice.get() }), label).onClick()
+    return buttons(ui.VoiceControls({ voice, state: voice.get() }), label).onClick()
   }
   const microphone = async () => {
     await click('语音对话')
@@ -381,9 +390,9 @@ test('V5 preview applies the selected speed in synthesis only', async t => {
   assert.equal(f.voice.get().previewSource, '')
 })
 
-test('cloud preview needs an explicit first action, uses the new revision and remembers the choice', async t => {
+test('cloud preview and manual speech do not prompt or write profile revisions', async t => {
   const prompts = [], saved = []
-  const f = await mount(t, { provider: 'deepseek', voiceId: 'local', allowDeepSeekTts: false }, {
+  const f = await mount(t, { provider: 'deepseek', voiceId: 'local', reply: 'off' }, {
     previewConsent: true,
     confirm: msg => { prompts.push(msg); return prompts.length > 1 },
     onSave: patch => saved.push(patch),
@@ -394,37 +403,28 @@ test('cloud preview needs an explicit first action, uses the new revision and re
   assert.equal(f.spoken.length, 0)
   const preview = () => f.voice.preview('固定试听', f.voice.get().profile.settings)
   await preview()
-  assert.equal(saved.length, 0)
-  assert.equal(f.spoken.length, 0)
-  await preview()
   await tick()
-  assert.match(prompts[0], /文字.*DeepSeek.*费用/)
-  assert.deepEqual(saved, [{ revision: 1, allowDeepSeekTts: true }])
-  assert.equal(f.spoken[0].revision, 2)
+  assert.equal(f.spoken[0].revision, 1)
   f.voice.stop()
   await f.voice.read('script:manual', '手动口播')
-  assert.equal(prompts.length, 2)
-  assert.equal(f.spoken[1].revision, 2)
+  assert.deepEqual(prompts, [])
+  assert.deepEqual(saved, [])
+  assert.equal(f.spoken[1].revision, 1)
 })
 
-test('a cancelled two-way cloud conversation saves nothing and opens no microphone', async t => {
+test('starting a cloud conversation uses the selected engines without a permission prompt', async t => {
   const prompts = [], saved = []
   const f = await mount(t, { inputEngine: 'deepseek', provider: 'deepseek' }, {
-    confirm: msg => { prompts.push(msg); return prompts.length !== 2 },
+    confirm: msg => { prompts.push(msg); return false },
     onSave: patch => saved.push(patch),
   })
   await f.voice.listen()
-  assert.match(prompts[0], /音频.*DeepSeek.*费用/)
-  assert.match(prompts[1], /文字.*DeepSeek.*费用/)
-  assert.equal(f.tracks.length, 0)
-  assert.equal(f.voice.get().mic, '')
-  assert.deepEqual(saved, [])
-  await f.voice.listen()
   assert.equal(f.tracks.length, 1)
-  assert.deepEqual(saved, [{ revision: 1, allowDeepSeekAsr: true, allowDeepSeekTts: true }])
+  assert.deepEqual(prompts, [])
+  assert.deepEqual(saved, [])
   f.voice.leave()
   await f.voice.listen()
-  assert.equal(prompts.length, 4)
+  assert.equal(prompts.length, 0)
   assert.equal(f.tracks.length, 2)
 })
 

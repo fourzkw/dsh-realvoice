@@ -20,6 +20,7 @@ async function configFile(store) {
   const home = path.join(homedir(), '.realvoice', 'runtime.json')
   if (!store?.bootstrap) return home
   const override = path.join(store.bootstrap, 'realvoice.json')
+  if (store.useGlobalModels === false) return override
   return fs.stat(override).then(() => override, () => home)
 }
 
@@ -63,7 +64,18 @@ export async function localAsr(store, id) {
 }
 
 export async function runtimeFor(store) {
-  return loadRuntime(await configFile(store))
+  const local = await loadRuntime(await configFile(store))
+  // A worker can be started by an Agent with a temporary HOME. Use only the
+  // selected account file, and re-read it for every grant check.
+  const link = local?.config.userTts
+  if (!link || Object.hasOwn(local.config, 'tts') || !Array.isArray(link.voices) ||
+      typeof link.file !== 'string' || !path.isAbsolute(link.file) ||
+      !path.normalize(link.file).endsWith(path.sep + path.join('.realvoice', 'runtime.json'))) return local
+  const shared = await loadRuntime(link.file)
+  const tts = shared?.config.tts
+  if (!Array.isArray(tts?.voices) || path.relative(local.root, shared.root)) return local
+  const voices = tts.voices.filter(row => row && (row.authorized === undefined || row.authorized === true) && link.voices.includes(row.id))
+  return runtimeFromConfig({ ...local.config, tts: { ...tts, voices } })
 }
 
 // An explicit section (even null) wins. Independent analysis models can
@@ -71,6 +83,7 @@ export async function runtimeFor(store) {
 export async function analysisRuntime(store, section) {
   const runtime = await runtimeFor(store)
   if (runtime && Object.hasOwn(runtime.config, section)) return runtime
+  if (store.useGlobalModels === false) return null
   if (!runtime && await fs.stat(path.join(store.bootstrap, 'realvoice.json')).catch(() => null)) return null
   return loadRuntime(path.join(homedir(), '.realvoice', 'analysis-v1', 'runtime.json'))
 }
@@ -109,6 +122,34 @@ export function runtimeFromConfig(config) {
 
 export async function isFile(file) {
   return Boolean(file && await fs.stat(file).then(s => s.isFile() && s.size > 0, () => false))
+}
+
+// Python may be allowed to write its model cache but not the user's
+// library. Let the worker produce files in an isolated, per-request folder.
+// The host alone writes into the library, even across drives.
+export async function modelOutputs(root, targets, signal, run, maxBytes = 2 ** 32 - 1) {
+  signal?.throwIfAborted()
+  const dir = await fs.mkdtemp(path.join(localEnv(root).TEMP, 'render-'))
+  const files = targets.map((target, i) => target && path.join(dir, i + '.wav'))
+  const copied = []
+  try {
+    await run(...files)
+    for (const [i, source] of files.entries()) {
+      if (!source) continue
+      signal?.throwIfAborted()
+      const stat = await fs.lstat(source)
+      if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size > maxBytes) throw Error('Invalid model output')
+      await fs.copyFile(source, targets[i], fs.constants.COPYFILE_EXCL)
+      copied.push(targets[i])
+    }
+    signal?.throwIfAborted()
+  } catch (error) {
+    // Even a late cancellation or failed second stem must leave no partial pair.
+    await Promise.allSettled(copied.map(file => fs.unlink(file)))
+    throw error
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 4 })
+  }
 }
 
 // Python's isolated mode also skips site packages installed by the user.

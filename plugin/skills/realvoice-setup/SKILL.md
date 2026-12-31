@@ -1,32 +1,26 @@
 ---
 name: realvoice-setup
-description: 为 DeepSeek Harness 的 RealVoice 插件配置或修复指定本机模型并验证接入。适用于 Paraformer、Fun-ASR-Nano、GPT-SoVITS V5 Turbo、Zipformer、Qwen3-ASR、Piper、IndexTTS 2.5、MiDashengLM 和 LFM3-Audio-2B，不处理其他应用的 Python 环境或模型训练。
+description: 为 RealVoice 的共享工作台安装、检查或修复指定本机语音模型。适用于 DSH、Codex、Claude Code 中的模型配置请求和工作台生成的接入说明。
 ---
 
 # RealVoice 本机模型接入
 
-使用与当前插件一起分发的这份规范。相对路径从本文件所在目录解析。先核对 [插件版本](../../package.json) 和提示词中的版本。若版本不同，找到当前启用的插件目录和对应规范再继续。操作目标是 DSH Host 所在的电脑。
+仅配置请求中的模型。在运行 RealVoice 的电脑上核对 [包版本](../../package.json) 和工作台给出的版本。所有相对路径从本技能目录解析。
 
-若目标 ID 为 `zipformer`、`qwen3-asr`、`piper`、`indextts`、`midasheng` 或 `lfm3`，使用[扩展模型手册](../../docs/model-runtimes.md)和 [models.mjs](./scripts/models.mjs)，只准备指定模型。完成手册中的预热、实际推理和释放验证后汇报结果。以下步骤适用于另外三款引擎。
+## 确定资料库
 
-## 确定配置位置
+运行 `realvoice home` 或 `node ../../mcp/cli.mjs home`，得到共享资料库的绝对路径。下文用 `BOOTSTRAP` 表示这个目录。若工作台列出的配置文件不在其中，优先核对当前客户端的 `REALVOICE_HOME`。将路径里的 `%USERPROFILE%` 或 `$HOME` 展开为运行服务的用户目录。检查脚本默认使用当前库，也可显式传入工作台指定的目录。
 
-提示词给出的 `realvoice.json` 的父目录是检查脚本的 `BOOTSTRAP`。将 `%USERPROFILE%` 或 `$HOME` 展开为运行 DSH 的用户目录。不要使用录音库或当前工作区代替它。
+- 识别和合成基础配置在 `BOOTSTRAP/realvoice.json`。默认只读本库配置。用户选定的 V5 预置可通过 `userTts.file` 指定用户级 `.realvoice/runtime.json` 的绝对路径，通过 `userTts.voices` 列出选定的音色 ID。只在本库未定义 `tts` 且两边 `root` 相同时读取。保留现有选择和停用状态。DSH 和其他客户端共用本库的参考音色。升级时可用 `realvoice migrate-voices` 只读预检。仅在用户同意将旧版已启用的音色共享给本库所有客户端后使用 `--apply`。不要手动复制会话录音或提示文本。
+- 扩展模型使用 `BOOTSTRAP/models-v1.json`，兼容同一库的 `realvoice.json` 中已有的 `models`。保留 `user-` 自定义服务。部署前核对磁盘和设备。配置使用 UTF-8 JSON，`version` 为数字 `1`。沿用有效的绝对 `root`，以它为基准填写模型相对路径。首次安装时选用包目录外的可写位置。修改前备份，写入时检查并发变更并原子替换。
+- 仅使用可信的解释器、安装文件和模型来源。独立 Python 环境需支持 `-I` 导入。FunASR 两个模型可共用环境，V5 单独安装。尊重既有内存预留及设备选择。不要在报告里输出凭据或完整转写。
 
-1. Host 先读 `BOOTSTRAP/realvoice.json`，文件不存在才会读用户主目录下的 `.realvoice/runtime.json`。两份不会自动合并。读取实际生效的文件。已有用户级配置时，为当前 DSH 建立覆盖文件前完整保留生效字段。不要回显凭证或参考音频原文。
-2. 版本字段为数字 `1`，`root` 是独立于插件目录的绝对路径。所有子路径都相对于它，不能越界。优先沿用有效根目录。全新配置可在提示词的模型目录或用户可写位置建立 `RealVoice`。更换根目录时先核对其他字段能否继续解析。
-3. 只配置指定 ID。保留 `models-v1.json` 或生效的 `models` 中已有的 `user-` 登记项。只有服务登记时可以没有根目录，安装首个托管模型时再补上。系统内存预留默认按容量自动计算，尊重用户的显式设置。先检查已有运行环境和可用磁盘。缺少 Python 时可准备用户级独立 Python。已验证 Windows x64、Python 3.10.11、torch 和 torchaudio 2.11.0 同一构建、NumPy 1.26.4、transformers 4.57.6。使用官方来源，核对可获得的校验值。V5 与 FunASR 分开环境，两个 ASR 模型可共用解释器。Host 以 `-I` 启动，依赖必须能从该解释器直接导入。用实际张量运算检查 GPU，失败时可用 CPU 并向用户说明。
-4. 按目标打开下方对应说明。修改前备份有效配置，用 UTF-8 JSON 原子替换。保留其他引擎、音色和用户偏好。保持模型在本机运行，无需监听网络端口或改变 DSH 云端授权。
+## 按模型选择流程
 
-## 按模型操作
+- `zipformer`、`qwen3-asr`、`piper`、`indextts`、`midasheng`、`lfm3` 按[扩展模型手册](../../docs/model-runtimes.md)运行 [models.mjs](scripts/models.mjs)。验证文件和运行时后再用 `--commit` 登记。
+- `paraformer`、`nano` 按 [FunASR 文件布局](references/funasr.md)仅更新 `asr` 下的指定 ID。
+- `v5turbo` 按 [V5 Turbo 源码与音色要求](references/v5turbo.md)检查 `tts`。使用已获许可的参考音色，保留现有音色和启用状态。
 
-- `paraformer` 和 `nano` 只合并 `asr` 下的目标 ID，见 [FunASR 文件布局与验证](references/funasr.md)。
-- `v5turbo` 只合并 `tts`，见 [V5 Turbo 源码、音色与验证](references/v5turbo.md)。
+## 验证
 
-## 验收
-
-用 Node 22 或其他兼容运行时执行本目录下的 [检查脚本](scripts/check.mjs)。脚本使用同一包的 Host 适配器。缺少 Node 时可使用临时便携版。执行前先确认配置指向可信的本机解释器和模型。只用合成样例或已获授权的测试素材。
-
-成功时输出一行 JSON，包含 `ok`、`engine`、`device` 和检测结果。非零退出时检查报告的阶段、文件布局和依赖。无法修复时恢复本次变更前的配置，保留原有数据并说明阻塞项。不要通过更换引擎、跳过检查或自行声明用户授权来通过验证。
-
-在「模型管理」重新检测。必要时先释放旧进程再预热。检查本次模型在相应功能中可选，告知用户实际设备和使用入口。明确区分已通过的检查及未能验证的界面操作。
+FunASR 和 V5 运行 [check.mjs](scripts/check.mjs) 做一次推理。扩展模型按对应手册验证预热、推理和释放。测试使用合成样例或已获授权的素材。`realvoice doctor` 可检查注册状态，`realvoice studio models` 可打开模型管理。报告实际引擎、设备、测试结果和未验证项。若安装未完成，保留原有可用配置并说明原因。

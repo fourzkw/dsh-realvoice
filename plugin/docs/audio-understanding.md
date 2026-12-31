@@ -9,7 +9,7 @@
 | 选项 | 传递的数据与使用条件 |
 | --- | --- |
 | 关闭 | 保留原有转写、波形测量、分类和画面。可独立使用已配置的说话人模型和检索。 |
-| Gemma 4 · 本机 | 首次分析时启动本机 llama-server，使用独立随机访问密钥和回环端口。空闲时保持加载。用户和 AI 可按需释放闲置模型。切换模型、调整其设备配置或停用插件也会结束原实例。 |
+| Gemma 4 · 本机 | 首次分析时启动本机 llama-server，使用独立随机访问密钥和回环端口。按模型设置的空闲时长释放，可选择加载后常驻。切换模型、调整设备配置或停止核心服务也会结束原实例。 |
 | MiDashengLM | 使用配套的本机服务和音频投影，支持带时间标记的声音描述与自动复听。 |
 | LFM3-Audio-2B | 每次提问只分析一次，返回片段摘要。模型可能用英文回答。需要核对细节时，可缩短片段再提问。 |
 | 自定义本机音频服务 | 用户启动服务并填写端口、模型名。使用 `http://127.0.0.1:<端口>/v1/chat/completions`，消息包含 `input_audio`（base64 WAV）和文字。只连接本机，禁止重定向。请选择可信、能处理音频并返回 JSON 的服务。 |
@@ -20,7 +20,7 @@
 
 在「模型管理 → 原声理解」选择「Gemma 4 · 本机」，再选择模型、显存预算和预留显存。默认使用原版 E2B，预算 3072 MiB，给其他程序预留 1024 MiB。选择「仅用 CPU」可以关闭 Gemma 的 GPU 加速。切换时会释放原进程，正在分析的片段需要重新启动。
 
-Host 在加载前分别读取 NVIDIA 物理显存余量和 llama.cpp 的 CUDA 余量。以较小值减去预留量，再取它和预算中的较小值。额外为 CUDA 运行开销预留 384 MiB。音频编码器使用 CPU，语言模型按可用空间分层加载。模型预算低于 1024 MiB、无法确认单卡余量或预热后空间不足时，重新检查[系统内存余量](./realvoice-runtime.md)，足够才启动 CPU 实例。加载成功后不会因空闲或资源压力自动卸载。其他进程也能动态分配显存，实际峰值可能浮动。
+Host 在加载前分别读取 NVIDIA 物理显存余量和 llama.cpp 的 CUDA 余量。以较小值减去预留量，再取它和预算中的较小值。额外为 CUDA 运行开销预留 384 MiB。音频编码器使用 CPU，语言模型按可用空间分层加载。模型预算低于 1024 MiB、无法确认单卡余量或预热后空间不足时，重新检查[系统内存余量](./realvoice-runtime.md)，足够才启动 CPU 实例。加载后按独立的空闲释放策略保留或卸载。其他进程也能动态分配显存，实际峰值可能浮动。
 
 ## 如何核对结果
 
@@ -30,7 +30,7 @@ Host 在加载前分别读取 NVIDIA 物理显存余量和 llama.cpp 的 CUDA �
 
 ## 本地组件
 
-沿用[本机运行环境](./realvoice-runtime.md)的 `realvoice.json` 或用户级 `~/.realvoice/runtime.json`。也可以把下面的配置单独写入 `~/.realvoice/analysis-v1/runtime.json`，独立安装，无需改动现有合成、转写根目录。主配置中明确指定的同名字段优先，值为 `null` 时禁用该项。解释器和模型路径均相对于各自配置的绝对 `root`。只需安装希望使用的组件。插件不会下载这些文件。
+将需要的组件放入共享资料库的 `realvoice.json`，见[本机运行环境](./realvoice-runtime.md)。解释器和模型路径相对于同一个绝对 `root`。原有 `~/.realvoice/analysis-v1/runtime.json` 仅作为迁移时的参考。复用已有模型时按新的根目录重新换算相对路径，只配置需要的组件。
 
 ```json
 {
@@ -83,18 +83,12 @@ Host 在加载前分别读取 NVIDIA 物理显存余量和 llama.cpp 的 CUDA �
 
 事件分类和分段复用现有 `events` 和 `speakers` 的模型目录。音乐区间与变化检测需要勾选事件分类。更新权重后请重新扫描，可修改 `acoustics.version` 标记运行环境变化。
 
-### 会话与数据边界
+### 数据边界与 MCP
 
-- 先用 `metadata` 获取 `sourceRef` 并查看 `capabilities.analysis.archive`。在 `audio_workbench_read` 使用 `action=archive`，`operation` 依次可选 `scan`、`progress`、`pause`、`cancel`、`resume`、`timeline`、`clear`。扫描时 `stems=true` 才做遮蔽评估，`rebuild=true` 会覆盖已有索引。时间轴可传 `kind`、`startMs`、`endMs`、`cursor`。
-- `action=search` 的 `method=events` 查已保存的事件标签，`method=sound` 传同一音轨内 0.2 至 15 秒的起止毫秒，`method=clap` 传 `query`。两类原声检索默认各取 10 条，最多 20 条。索引范围是本次选择的来源和音轨。
-- 使用 `audio_workbench_view` 查看当前会话的视频，传 `dynamic=true` 并在 `modalities` 包含 `frames`。在最多 60 秒的页面内，先分析声音，再按图像限额选择至多三处触发点，局部最高每秒 20 帧。同时请求 `events` 可加入分类线索。`motion` 中的 `offsetMs` 是候选变化帧时间减声音时间，正数表示画面变化较晚。`pairIncluded` 标明前后帧是否都随结果发送。画面差异不能确定动作类别或因果，需结合实际画面核实。宿主或会话模型不支持图片时保留声音证据。
-- SQLite 需要 Host 支持 `node:sqlite`。录音索引存于当前库的 `recordings/<id>/analysis-<轨道>.sqlite`，会话附件索引存于引导目录的 `analysis/`，按会话和附件隔离。会话工具与面板共用录音库索引。每次读取校验当前来源、文件摘要和音轨。校对关联按最新段落 ID 计算。库中不额外存储原声、完整转写或分轨，但声音向量及说话人聚类中心仍属于敏感数据。可「清除索引」或用 `clear` 删除。删除录音也会删除对应索引。附件索引独立于录音库，请在移除会话附件前按需清除。
+分析索引使用本机 SQLite，位于当前资料库的 `recordings/<id>/analysis-<轨道>.sqlite`。同一库的 Agent 可读录音与分析结果。DSH 附件须先在来源会话中由用户选择并导入。长录音的扫描、暂停与续扫在工作台操作。
 
-## 会话工具
+1. `realvoice_models` 查看本机能力，`realvoice_library` 选择录音。原始素材可以通过 `realvoice_import` 的 `assetId` 建立校对副本。
+2. `realvoice_analyze` 指定 `recordingId`、`startMs` 和 `endMs`，每次最多 60 秒。选择 `levels`、`scene`、`speakers` 或 `listen`。使用原声问答时提供 `query` 并先在工作台选择本机模型。
+3. 检索已有转写与索引用 `mode: "search"`，提供 `query`，根据已配置能力选择 `method`。用 `realvoice_open_workbench` 和 `recordingId` 定位回听。
 
-1. 用 `audio_workbench_read` 的 `metadata` 检查 `capabilities.analysis`，取回 `sourceRef`。其中 `configured` 表示具备配置，不保证外部服务已启动。
-2. 用 `audio_workbench_view` 指定毫秒范围和 `modalities`。用 `["scene"]` 获取本机证据，或用 `["understanding","frames"]` 加上原声问答与可用画面。原声理解使用「模型管理」选定的本机模型。可选 `question` 最多 500 字。`relisten: false` 禁止追加复听。先读 `scene.summary`、`timeline`、`relations`、`conflicts`，再对照 `understanding.reviews`。原声引擎返回的相对时间会转换到原片时间。LFM3 只返回 `summary`，不提供事件时间标记，`observations` 和 `reviews` 均为空数组。即使设置 `relisten: true`，也不会追加请求。声学测量仍可在时间轴上查看。DSH 会话模型仍接收文字与图片。
-3. `soundFrames` 列出声音时间附近实际抽到的帧位置。要判断先后，在附近缩短范围并提高 `fps` 重新查看。没有对应帧时不推断画面。发言编号和重叠范围在 `speakers` 中，已保存的转写可关联段落 ID。
-4. 用 `audio_workbench_read` 的 `search` 传 `sourceRef`、`query` 及 `method`（`keyword` 或 `semantic`）。每页最多扫描 512 条，返回最相关的 8 条，可将 `limit` 提高至 20。按 `nextCursor` 继续，跨页比较时自行合并。基于已完成的转写和当前会话本次运行已查看的声音线索，未分析片段不代表没有声音。最多保留 8 个来源和音轨组合，每组 4096 条临时线索、1024 个向量。录音校对或重转写后按新修订号重建。重启后仅从已保存转写恢复。
-
-「语音交互 → 语音对话 → 通话声音线索」默认关闭。开启后，语音识别结果会附带本地测量和可选的本机模型标签，只使用固定词表。首次模型加载可能超过 2.5 秒，届时提示只使用本机测量。听写、通话控制与原有的 DeepSeek 识别授权保持独立。
+`assetId` 可直接用于测量电平。完整分析以录音为单位，MCP 不接收 DSH 的会话键或原始附件路径。

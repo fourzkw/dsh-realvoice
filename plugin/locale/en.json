@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "RealVoice",
-    "description": "Help your chat model analyze complex audio and compare sounds with video frames. Replay clips by timestamp, transcribe speech, edit subtitles, narrate scripts with multiple voices or chat by voice.",
+    "description": "Connect DSH to the shared RealVoice MCP server and Web workbench. Use chat attachments, native dictation, read-aloud and voice conversations.",
     "detail": "docs/DETAIL.md"
   }
 }
