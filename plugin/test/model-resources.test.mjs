@@ -9,6 +9,7 @@ import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createModelResources, largeStartMiB, linuxReading, memoryPolicy, modelControls, systemProbe } from '../host/model-resources.js'
 import { automaticReserve, memoryReserve, memoryReserveFor, memoryReserveValue } from '../host/local-runtime.js'
+import { createRetention } from '../host/model-retention.js'
 import { createLocalAudio } from '../host/local-audio.js'
 import { createAsrWorkers } from '../host/managed-asr.js'
 import { createMediaService } from '../host/media-view.js'
@@ -37,6 +38,27 @@ test('admission uses the lower system counter, startup estimates and input size'
     assert.equal(memoryPolicy(sample(6144), 'scan').level, 'caution')
     assert.equal(memoryPolicy(sample(8192), 'scan').level, 'normal')
     assert.equal(memoryPolicy(sample(4400), 'inference', 48.1).allowed, false)
+  }
+})
+
+test('studio workers check physical memory and commit independently of the reserve', () => {
+  for (const [kind, ram, commit] of [
+    ['htdemucs', 1792, 1792],
+    ['harmony', 1536, 1536], ['roformer', 3072, 5376], ['singer', 3072, 6656],
+    ['seed', 3584, 7680], ['soulx', 4096, 9728],
+  ]) {
+    const reserveMiB = 768
+    const measure = (a, b) => memoryPolicy({ physicalMiB: ram + reserveMiB + a,
+      commitMiB: b === null ? null : commit + reserveMiB + b, reserveMiB }, kind)
+    assert.equal(measure(0, 0).allowed, true)
+    assert.equal(measure(0, null).allowed, true)
+    for (const [a, b, need] of [[-1, 50, ram], [50, -1, commit]]) {
+      const result = measure(a, b)
+      assert.equal(result.allowed, false)
+      assert.equal(result.requiredMiB, need + reserveMiB)
+      assert.equal(result.availableMiB, result.requiredMiB - 1)
+      assert.equal(result.onCommit, b < 0)
+    }
   }
 })
 
@@ -151,6 +173,7 @@ test('Linux sandbox without overcommit_memory admits small models under a lower 
   assert.equal(deniedNote.code, 'system-memory')
   assert.equal(deniedNote.probeFailed, undefined)
   assert.equal(deniedNote.requiredMiB, 5120)
+  assert.equal(deniedNote.availableMiB, 4200)
   const before = await strict.status(true)
   assert.deepEqual({ physicalMiB: before.physicalMiB, commitMiB: before.commitMiB, reserveMiB: before.reserveMiB, level: before.level },
     { physicalMiB: 4200, commitMiB: null, reserveMiB: 4096, level: 'low' })
@@ -395,4 +418,72 @@ test('low commit pauses after the first window and manual resume merges a bounda
   assert.equal(hits.length, 1)
   assert.equal(hits[0].startMs, 27000)
   assert.equal(hits[0].endMs, 31000)
+})
+
+test('per-model timers follow last use, reschedule at the original idle boundary and persist consecutive edits', async t => {
+  const bootstrap = await fixture(t)
+  const policy = createRetention({ bootstrap })
+  t.after(() => policy.dispose())
+  const released = []
+  const ready = id => policy.ready(id, () => released.push(id))
+  assert.equal(policy.minutes('v5turbo'), 10)
+  await Promise.all([policy.save('v5turbo', 0), policy.save('nano', 2), policy.save('user-small', 1)])
+  const copy = createRetention({ bootstrap })
+  assert.deepEqual(['v5turbo', 'nano', 'user-small'].map(copy.minutes), [0, 2, 1])
+  await copy.dispose()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  for (const id of ['v5turbo', 'nano', 'user-small']) ready(id)
+  t.mock.timers.tick(59000)
+  policy.cancel('user-small')
+  t.mock.timers.tick(2000)
+  assert.deepEqual(released, [])
+  ready('user-small')
+  await policy.save('nano', 1)
+  t.mock.timers.tick(1)
+  assert.deepEqual(released, ['nano'])
+  t.mock.timers.tick(59999)
+  assert.deepEqual(released, ['nano', 'user-small'])
+  t.mock.timers.tick(24 * 3600000)
+  assert.equal(released.length, 2)
+  await policy.save('v5turbo', 10)
+  t.mock.timers.tick(1)
+  assert.equal(released.at(-1), 'v5turbo')
+  ready('nano')
+  await policy.dispose()
+  t.mock.timers.tick(60000)
+  assert.equal(released.length, 3)
+})
+
+test('a managed recognizer cancels its timer throughout inference and rearms after the result', async t => {
+  const resources = createModelResources({}, () => free())
+  resources.retention = createRetention({ bootstrap: await fixture(t) })
+  await resources.retention.save('nano', 1)
+  const input = Promise.withResolvers()
+  let killed = 0
+  const workers = createAsrWorkers(() => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill() { killed++ } })
+    child.stdin.on('data', line => {
+      const finish = () => child.stdout.write('{"ok":true,"device":"cpu"}\n')
+      if (JSON.parse(line).op === 'prepare') finish()
+      else input.resolve(finish)
+    })
+    return child
+  }, resources)
+  t.after(async () => { workers.dispose(); await resources.retention.dispose(); resources.dispose() })
+  const entry = { id: 'nano', root: tmpdir(), python: 'fixture', device: 'cpu' }
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  await workers.run(entry)
+  t.mock.timers.tick(59000)
+  const job = workers.run(entry, { audioPath: 'fixture.wav' })
+  const finish = await input.promise
+  t.mock.timers.tick(80000)
+  assert.equal(workers.phase('nano'), 'busy')
+  assert.equal(killed, 0)
+  finish()
+  await job
+  t.mock.timers.tick(59999)
+  assert.equal(workers.phase('nano'), 'ready')
+  t.mock.timers.tick(1)
+  assert.equal(workers.phase('nano'), 'cold')
+  assert.equal(killed, 1)
 })

@@ -1,12 +1,15 @@
 import { VoiceError } from './voice-profile.js'
 import { extensionIds, managedAudio, sherpaAsr } from './model-catalog.js'
-import { TTS_IDS } from './engine-registry.js'
+import { resolveModel } from './model-files.js'
+import { TTS_IDS, referenceLanguages } from './engine-registry.js'
+import { turboConfigured } from './v5turbo.js'
 import { TtsError } from './tts.js'
 import { parseCanonicalWav, SAMPLE_RATE } from './speech.js'
 import { pickProviderId } from './official-speech.js'
 import { resolveRoots } from './storage.js'
 import { analyzeRecording } from './audio-insights.js'
 import { createCallControl } from './voice-call.js'
+import { engines, publicEngines, studioModels } from './studio-engines.js'
 import { setupPrompts } from './engine-setup.js'
 import { liveCues } from './audio-understanding.js'
 
@@ -31,13 +34,13 @@ async function boundedAudio(request) {
 }
 
 /** Workbench configuration and previews share the Host with live chat I/O. */
-export function registerVoiceRoutes({ ctx, store, references, route, profile, media, speech, tts, asr, models, json, readJson, sessionOf, waitForProvider }) {
-  const control = createCallControl(ctx, profile)
+export function registerVoiceRoutes({ ctx, onDispose, store, references, studio, route, profile, media, speech, tts, asr, models, json, readJson, sessionOf, waitForProvider }) {
+  const control = ctx.effect && createCallControl(ctx, profile)
   const active = new Map()
-  ctx.effect(() => () => {
+  onDispose(() => {
     for (const op of active.values()) op.abort()
     active.clear()
-  }, 'audio-workbench.live')
+  })
 
   function endpoint(path, methods, action, mode = 'buffered') {
     route('/api/audio-workbench/voice/' + path, methods, mode, async request => {
@@ -49,7 +52,9 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
         if (needsChat && !sessionId) return json({ error: 'unknown-session' }, 404)
         return await action({ sessionId, request, params, data })
       } catch (error) {
-        if (error instanceof VoiceError || error instanceof TtsError) return json({ error: error.code, message: error.message }, error.status)
+        if (error instanceof VoiceError || error instanceof TtsError || error?.code?.startsWith?.('studio-')) {
+          return json({ error: error.code, message: error.message }, error.status)
+        }
         if (request.signal.aborted || error?.name === 'AbortError') return json({ error: 'cancelled', message: '已停止。' }, 409)
         return json({ error: 'voice-failed', message: '语音处理失败，请检查所选引擎和声音设置。' }, 502)
       }
@@ -89,7 +94,7 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
   // engines, load recordings or start any downloads.
   endpoint('local', ['GET'], () => json(localState()))
   endpoint('models', ['GET', 'POST'], async ({ request, data }) =>
-    json(await models(request.method === 'GET' ? 'status' : data?.action, data?.model, request.signal)))
+    json(await models(request.method === 'GET' ? 'status' : data?.action, data?.model, request.signal, { idleMinutes: data?.idleMinutes })))
   endpoint('registry', ['GET', 'POST'], async ({ request, data }) => {
     if (request.method === 'GET') return json(await store.registry.settings())
     if (data?.action !== 'add' && data?.id === (await profile.get()).understanding) {
@@ -99,7 +104,16 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
   })
   endpoint('engines', ['GET'], async () => {
     const [synthesis, recognition] = await Promise.all([tts.catalog(), asr.catalog()])
-    return json({ tts: synthesis, asr: recognition })
+    if (!store.fixed) return json({ tts: synthesis, asr: recognition })
+    // Built-in SenseVoice and DeepSeek are supplied by the DSH host only.
+    const local = rows => rows.filter(item => !item.cloud && item.id !== 'sensevoice')
+      .map(row => ({ ...row, uses: row.uses.filter(use => ['create', 'transcribe'].includes(use)) }))
+    // Pick a starting tab without running a synthesizer. Never change a
+    // selection already made by the user, even if its model is offline.
+    const preferred = (await resolveModel(store, 'piper')).available ? 'piper'
+      : (await tts.voices('v5turbo')).engine.available ? 'v5turbo'
+      : synthesis.some(row => row.id === 'system') ? 'system' : 'piper'
+    return json({ tts: local(synthesis), asr: local(recognition), defaults: { tts: preferred } })
   })
   endpoint('setup', ['GET', 'POST'], async ({ request, data }) => {
     if (request.method === 'POST') {
@@ -109,8 +123,9 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
       const result = await models(data.action, data.id, request.signal)
       return json(data.action === 'release' && !extensionIds.includes(data.id) ? { released: !result.skipped.length } : result)
     }
-    const { hardware, choices, warnings, models: phases } = await models('status', undefined, request.signal)
-    return json({ hardware, choices, warnings, phases, prompts: await setupPrompts(store), turbo: tts.turboState(),
+    const { hardware, choices, warnings, models: phases, idleMinutes } = await models('status', undefined, request.signal)
+    const studio = store.fixed ? studioModels(publicEngines(await engines(store))) : undefined
+    return json({ hardware, choices, warnings, phases, idleMinutes, studio, prompts: await setupPrompts(store), turbo: tts.turboState(),
       v5Available: (await tts.voices('v5turbo')).engine.available })
   })
   endpoint('call', ['POST'], async ({ sessionId, request, data }) => json(await control(sessionId, data, request.signal)))
@@ -121,10 +136,10 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
   })
 
   endpoint('turbo', ['GET', 'POST'], async ({ request, data }) => {
-    if (request.method === 'GET') return json(tts.turboState())
+    if (request.method === 'GET') return json(await tts.turboState())
     if (!['prepare', 'release'].includes(data.action)) fail('turbo-action', '请选择预热或释放本地模型。', 400)
     await models(data.action, 'v5turbo', request.signal, { wait: false, cancelWarmup: true })
-    return json(tts.turboState())
+    return json(await tts.turboState())
   })
 
   endpoint('review', ['POST'], async ({ sessionId, data, request }) => {
@@ -141,11 +156,20 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
     }
   })
 
+  const sharedSettings = new Set(['revision', 'turboVoiceId', 'turboSpeed', 'understanding', 'gemmaVariant',
+    'gemmaVramMiB', 'gemmaReserveMiB', 'localAudioPort', 'localAudioModel', 'localAsrPort', 'localAsrModel'])
   endpoint('profile', ['GET', 'POST'], async ({ request, data }) => {
+    if (store.fixed && request.method === 'POST' && Object.keys(data || {}).some(k => !sharedSettings.has(k))) {
+      fail('host-setting', '请在对应的客户端管理宿主语音设置。')
+    }
     const previous = await profile.get()
     const settings = request.method === 'POST' ? await profile.update(data) : previous
     if (managedAudio.includes(previous.understanding) && ['understanding', 'gemmaVariant', 'gemmaVramMiB', 'gemmaReserveMiB']
       .some(key => settings[key] !== previous[key])) (media.audioModels?.[previous.understanding] || media.localAudio).release()
+    if (store.fixed) return json({
+      settings: Object.fromEntries(Object.entries(settings).filter(([k]) => sharedSettings.has(k))),
+      local: localState(), system: process.platform === 'win32',
+    })
     const cloud = await speech.recognitionStatus()
     const synthesis = await speech.synthesisStatus()
     return json({
@@ -198,23 +222,53 @@ export function registerVoiceRoutes({ ctx, store, references, route, profile, me
     }
   })
 
-  endpoint('references', ['GET', 'POST'], async ({ request, data }) => {
-    if (request.method === 'GET') return json({ items: await references.list() })
+  endpoint('references', ['GET', 'POST'], async ({ request, params, data }) => {
+    if (request.method === 'GET') {
+      const items = await references.list()
+      if (!params.has('engines')) return json({ items })
+      const rows = (await tts.catalog()).filter(row => referenceLanguages.has(row.id))
+      const engines = await Promise.all(rows.map(async ({ id, name }) => {
+        const model = id === 'v5turbo' ? { available: await turboConfigured(store) } : await resolveModel(store, id)
+        return { id, name, languages: referenceLanguages.get(id), ready: model.available, reason: model.reason }
+      }))
+      const library = params.has('profiles') ? await studio.library(items) : {}
+      return json({ items, engines, ...library })
+    }
     if (data?.action === 'create') {
       const { effective } = await resolveRoots(store)
-      return json({ item: await references.add(effective, data, request.signal) }, 201)
+      const profile = data.profileId && (await studio.library()).profiles.find(p => p.id === data.profileId)
+      return json({ item: await references.add(effective, data, request.signal, profile) }, 201)
     }
-    return json(await references.change(data || {}))
+    return json(await references.change(data || {}, studio?.removeSpeech))
   })
 
-  endpoint('reference-audio', ['GET'], async ({ params }) =>
-    new Response(await references.sample(params.get('id')), { headers: { ...noStore, 'content-type': 'audio/wav' } }))
+  endpoint('reference-audio', ['GET'], async ({ params, request }) => {
+    const audio = params.get('kind') === 'singing'
+      ? await studio.sample(params.get('id'), request.signal) : await references.sample(params.get('id'))
+    return new Response(audio, { headers: { ...noStore, 'content-type': 'audio/wav' } })
+  })
+
+  // The shared workbench can audition a selected voice, but cannot send
+  // arbitrary text to the host's conversational speech endpoint.
+  endpoint('engine-preview', ['POST'], async args => {
+    const { provider, voiceId } = args.data || {}
+    if (!provider || typeof provider !== 'string' || provider === 'deepseek' || !voiceId || typeof voiceId !== 'string') {
+      fail('bad-voice', '请选择可试听的引擎和音色。')
+    }
+    const op = begin(args)
+    try {
+      const { audio } = await tts.speak(args.sessionId, { provider, voiceId }, op.signal, { preview: true })
+      return new Response(audio, { headers: { ...noStore, 'content-type': 'audio/wav' } })
+    } finally { op.finish() }
+  })
 
   endpoint('reference-preview', ['POST'], async args => {
     const op = begin(args)
     try {
-      const { audio, proof } = await references.preview(args.data?.id, op.signal, tts.previewTurbo, store.managed?.preview)
-      return new Response(audio, { headers: { ...noStore, 'content-type': 'audio/wav', 'x-preview-id': proof } })
+      const { audio } = await references.preview(args.data || {}, op.signal, {
+        v5turbo: tts.previewTurbo, indextts: store.managed?.preview,
+      })
+      return new Response(audio, { headers: { ...noStore, 'content-type': 'audio/wav' } })
     } finally { op.finish() }
   })
 

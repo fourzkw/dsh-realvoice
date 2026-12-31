@@ -2,12 +2,26 @@
 
 ## 项目背景
 
-本项目为 DeepSeek Harness 开发语音工作台插件。目前支持导入录音、本地转写、按时间戳回听、校对与导出、文本转语音，以及通过本地 RVC 桥接提供人声/伴奏分离、去混响、歌曲翻唱和歌声模型训练。扩展设计见 [VOICE-STUDIO-DESIGN.md](./VOICE-STUDIO-DESIGN.md)。
+RealVoice 是本机音频工作台。DSH、Codex 和 Claude Code 通过同一组 MCP 工具调用，共用 Web 工作台、资料库和模型。DSH 插件负责宿主语音、会话附件和面板集成。整体设计见 [REALVOICE-ARCHITECTURE.md](./REALVOICE-ARCHITECTURE.md)，创作流程见 [VOICE-STUDIO-DESIGN.md](./VOICE-STUDIO-DESIGN.md)。
 
 - [DESIGN.md](./DESIGN.md) 记录范围、实施顺序、数据约定和验收标准。
 - [audio-workbench.html](./audio-workbench.html) 是交互原型，包含样例会话和嵌入音频。读取时优先按行段查看，避开整行 Base64 数据。
 
 ## 项目结构
+
+当前版本从 `plugin/` 打包，npm 兼容名为 `dsh-realvoice`。运行 `realvoice home` 查看共享资料目录，旧版 DSH 数据不自动迁移。下列入口共用同一份发行包，浏览器代码无需编译。
+
+| 目录 | 当前入口 |
+| --- | --- |
+| `mcp/` | `cli.mjs` 命令、`setup.js` 客户端注册、`server.js` 协议、`catalog.js` 参数、`runtime.js` 按需启动本机服务、`tools.js` 工具分发 |
+| `host/` | `core.js` 共享业务、`routes.js` 工作台接口、`transcription.js` 转写、`tts.js` 合成、`studio-*.js` 歌曲工程与音色 |
+| `web/` 与 `client/` | `web/server.js` 本机网页和媒体访问、`web/app.js` 加载工作台、`client/client.workbench.js` 页面入口 |
+| `dsh/` 与 `client/` | `host/index.js` 导出 `dsh/host.js` 的宿主适配器，`dsh/services.js` 连接原生语音，`client/index.js` 与 `client/client.harness.js` 嵌入网页 |
+| `tools/studio/` | 本机分离、去混响和换声桥接 |
+
+### 旧版 DSH 结构对照
+
+下表用于定位兼容数据、原有测试和历史实现。旧会话工具、训练桥与独立 RVC 服务不随当前包分发。
 
 ```text
 plugin/

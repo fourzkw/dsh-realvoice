@@ -19,7 +19,7 @@ test('V5 preflight requires all model resources and validates presets without st
   }
   const audio = pcmToWav(new Int16Array(16000 * 4).fill(30))
   const preset = { id: 'sample', name: '示例', file: 'sample.wav', language: 'zh', prompt: '你好',
-    sha256: createHash('sha256').update(audio).digest('hex'), authorized: true }
+    sha256: createHash('sha256').update(audio).digest('hex') }
   const tts = { python: 'python', source: 'src', device: 'cpu', playback: 'semantic', voices: [
     { ...preset, authorized: false, id: 'no-consent' }, { ...preset, id: 'bad', sha256: '0'.repeat(64) },
     { ...preset, id: 'outside', file: '../sample.wav' }, preset, preset,

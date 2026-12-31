@@ -41,6 +41,7 @@ export function createLocalAudio(store, probe = freeVram, device = serverVram, s
   let worker, disposed = false
   function stop(current = worker) {
     if (!current || current !== worker) return
+    store.resources?.retention?.cancel(id)
     worker = undefined
     current.cancel.abort(unavailable())
     current.child?.kill()
@@ -131,6 +132,7 @@ export function createLocalAudio(store, probe = freeVram, device = serverVram, s
         .catch(error => { stop(current); throw error instanceof VoiceError ? error : unavailable() })
     }
     const current = worker
+    store.resources?.retention?.cancel(id)
     current.users++
     let abort
     try {
@@ -144,7 +146,10 @@ export function createLocalAudio(store, probe = freeVram, device = serverVram, s
       return await action(send)
     } finally {
       signal.removeEventListener('abort', abort)
-      if (--current.users === 0 && !current.loaded && signal.aborted) stop(current)
+      if (--current.users === 0 && current === worker) {
+        if (current.loaded) store.resources?.retention?.ready(id, release)
+        else if (signal.aborted) stop(current)
+      }
     }
   }
   function phase() { return !worker ? 'cold' : !worker.loaded ? 'loading' : worker.users ? 'busy' : 'ready' }

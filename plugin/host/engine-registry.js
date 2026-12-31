@@ -1,10 +1,15 @@
 // Stable IDs belong to engines. Follow/official are user choices, persona is a
-// tool alias, and voice IDs only have meaning within the selected engine.
+// tool alias. One reference ID may be enabled for several local engines.
 import { extensions, localSynthesis, sherpaAsr } from './model-catalog.js'
+
+export const referenceLanguages = new Map([
+  ['v5turbo', ['zh', 'en', 'ja', 'ko', 'yue']],
+  ['indextts', ['zh', 'en', 'ja', 'es', 'ar']],
+])
 
 const synthesis = [
   { id: 'v5turbo', name: 'GPT-SoVITS V5 Turbo', uses: ['read', 'conversation', 'create'], references: true },
-  ...localSynthesis.map(id => ({ id, name: extensions[id].name, uses: ['create'], extension: true, references: id === 'indextts' })),
+  ...localSynthesis.map(id => ({ id, name: extensions[id].name, uses: ['create'], extension: true, references: referenceLanguages.has(id) })),
   { id: 'system', name: 'Windows 系统声音', uses: ['create'] },
   { id: 'deepseek', name: 'DeepSeek 云端', uses: ['create'], cloud: true },
   { id: 'configured', uses: ['create'] },

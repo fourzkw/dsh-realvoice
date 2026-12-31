@@ -28,14 +28,23 @@ export async function writeSettings(store, dataDir) {
 }
 
 export async function resolveRoots(store) {
-  const raw = await readJsonFile(store.file)
+  const raw = !store.fixed && await readJsonFile(store.file)
   const custom = typeof raw?.dataDir === 'string' && path.isAbsolute(raw.dataDir) ? path.resolve(raw.dataDir) : ''
   const effective = await realDirectory(custom || store.bootstrap)
   return { custom, effective, source: custom ? 'custom' : 'default', bootstrap: store.bootstrap }
 }
 
-function realDirectory(dir) {
-  return dir ? fs.realpath(dir).catch(() => dir) : ''
+async function realDirectory(dir) {
+  if (!dir) return ''
+  try {
+    return await fs.realpath(dir)
+  } catch (error) {
+    // The first import or synthesis can create the library. Resolve the existing
+    // parent now so junctions and Windows path casing don't change the task key.
+    const parent = path.dirname(dir)
+    if (error.code !== 'ENOENT' || parent === dir) return dir
+    return path.join(await realDirectory(parent), path.basename(dir))
+  }
 }
 
 // Keep transient media on the same volume as the Host configuration, even
@@ -90,8 +99,8 @@ export async function collectRecordings(dataRoot) {
   const recordings = []
   for (const entry of await readEntries(dir)) {
     if (!entry.isDirectory() || !RECORDING_RE.test(entry.name)) continue
-    const meta = await readJsonFile(path.join(dir, entry.name, 'recording.json'))
-    if (meta?.id === entry.name) recordings.push(meta)
+    const meta = await readMeta(dataRoot, entry.name)
+    if (meta) recordings.push(meta)
   }
   return recordings.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || a.id.localeCompare(b.id))
 }
@@ -123,7 +132,16 @@ export async function validateDataDir(raw) {
 
 export async function readMeta(dataRoot, id) {
   const meta = await readJsonFile(path.join(recordingDir(dataRoot, id), 'recording.json'))
-  return meta?.id === id ? meta : undefined
+  if (meta?.id !== id) return
+  normalizeEngine(meta.transcription)
+  return meta
+}
+
+// Older external runs updated providerId but could retain the previous engineId.
+function normalizeEngine(status) {
+  if (typeof status?.providerId === 'string' && status.providerId.startsWith('asr:') && status.providerId.length > 4) {
+    status.engineId = status.providerId.slice(4)
+  }
 }
 
 export async function saveMeta(dataRoot, id, meta) {
@@ -131,20 +149,32 @@ export async function saveMeta(dataRoot, id, meta) {
   await writeJsonAtomic(path.join(recordingDir(dataRoot, id), 'recording.json'), meta)
 }
 
-export async function patchTranscription(dataRoot, id, patch) {
+// Replace the summary as a unit. Mixing fields from two runs leaves stale
+// engine IDs, errors and segment counts on failed or silent retranscriptions.
+export function transcriptionSummary(transcript) {
+  const { status, providerId, engineId, engine, language, textRevision, createdAt, updatedAt, error } = transcript
+  return {
+    status, providerId, engineId, engine, language, textRevision, startedAt: createdAt, updatedAt,
+    segmentCount: transcript.segments?.length || 0, ...(error ? { error } : {}),
+  }
+}
+
+export async function saveTranscriptionStatus(dataRoot, id, transcript) {
   const meta = await readMeta(dataRoot, id)
   if (!meta) return
-  meta.transcription = { ...(meta.transcription || {}), ...patch }
-  if (patch.status === 'running' || patch.status === 'done') delete meta.transcription.error
+  meta.transcription = transcriptionSummary(transcript)
   await saveMeta(dataRoot, id, meta)
 }
 
 export async function readTranscript(dataRoot, id) {
-  return readJsonFile(path.join(recordingDir(dataRoot, id), 'transcript.json'))
+  const transcript = await readJsonFile(path.join(recordingDir(dataRoot, id), 'transcript.json'))
+  normalizeEngine(transcript)
+  return transcript
 }
 
 export async function saveTranscript(dataRoot, id, transcript) {
   await writeJsonAtomic(path.join(recordingDir(dataRoot, id), 'transcript.json'), transcript)
+  await saveTranscriptionStatus(dataRoot, id, transcript)
 }
 
 const recordingQueues = new Map()

@@ -17,6 +17,7 @@ export function createAsrWorkers(start = spawn, resources, adapter = {}) {
   let disposed = false
   function close(worker, error = failed()) {
     if (workers.get(worker.id) !== worker) return
+    resources?.retention?.cancel(worker.id)
     workers.delete(worker.id)
     worker.lines.close()
     worker.child.kill()
@@ -81,6 +82,7 @@ export function createAsrWorkers(start = spawn, resources, adapter = {}) {
     if (!resources && !adapter.script) return request(entry, options)
     if (claims.has(entry.id)) throw busy()
     claims.add(entry.id)
+    resources?.retention?.cancel(entry.id)
     try {
       const w = workers.get(entry.id)
       if (!w?.loaded || !same(w, entry)) {
@@ -98,7 +100,11 @@ export function createAsrWorkers(start = spawn, resources, adapter = {}) {
       await resources?.check('inference', options.signal)
       if (!workers.get(entry.id)?.loaded) throw failed()
       return await request(entry, options)
-    } finally { claims.delete(entry.id) }
+    } finally {
+      claims.delete(entry.id)
+      const worker = workers.get(entry.id)
+      if (worker?.loaded && !worker.pending) resources?.retention?.ready(entry.id, () => close(worker))
+    }
   }
   return {
     run,

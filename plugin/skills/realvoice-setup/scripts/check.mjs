@@ -1,18 +1,20 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
+import { resolveHome } from '../../../mcp/home.js'
 import { createAsrEngine } from '../../../host/asr-engine.js'
 import { createTurboEngine } from '../../../host/v5turbo.js'
 import { runtimeFor, localAsr } from '../../../host/local-runtime.js'
 import { parseCanonicalWav } from '../../../host/speech.js'
 
-const [id, bootstrap, sample] = process.argv.slice(2)
+const [id, first, last, extra] = process.argv.slice(2)
 let phase = 'arguments'
 let worker
 try {
-  if (!['paraformer', 'nano', 'v5turbo'].includes(id) || !bootstrap || !path.isAbsolute(bootstrap) || !sample) {
-    throw Error('Usage: node check.mjs <paraformer|nano|v5turbo> <absolute-bootstrap-directory> <test.wav|voice-id>')
+  const sample = last ?? first
+  if (!['paraformer', 'nano', 'v5turbo'].includes(id) || !sample || extra !== undefined || last && !first) {
+    throw Error('Usage: node check.mjs <paraformer|nano|v5turbo> [absolute-library-directory] <test.wav|voice-id>')
   }
-  const store = { bootstrap }
+  const store = { bootstrap: resolveHome(last ? first : undefined), useGlobalModels: false }
   phase = 'configuration'
   const runtime = await runtimeFor(store)
   if (!runtime) throw Error('No effective RealVoice version 1 configuration')
@@ -21,7 +23,7 @@ try {
   if (id === 'v5turbo') {
     worker = createTurboEngine({ store })
     const engine = await worker.status()
-    if (!engine.available || !engine.voices.some(row => row.id === sample)) throw Error('Check V5 files, voice ID, authorization and WAV hash')
+    if (!engine.available || !engine.voices.some(row => row.id === sample)) throw Error('Check V5 files, voice ID, preset status and WAV hash')
     phase = 'synthesis'
     const wav = await engine.render({ voice: sample, text: '这是一段本机语音测试。', speed: 1, signal })
     report.device = worker.state().device || runtime.config.tts.device

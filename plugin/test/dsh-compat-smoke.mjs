@@ -11,7 +11,8 @@ const root = process.env.REALVOICE_TEST_ROOT
 assert.equal(target.protocol, 'http:')
 assert.equal(target.hostname, '127.0.0.1')
 assert.ok(target.port && target.searchParams.has('token') && root && path.isAbsolute(root),
-  'Use a new isolated profile and supply its exact audio-workbench directory')
+  'Use an isolated DSH profile and supply its exact shared REALVOICE_HOME directory')
+let shared, access
 let cookie = ''
 let url = target
 for (let i = 0; i < 5; i++) {
@@ -26,10 +27,11 @@ for (let i = 0; i < 5; i++) {
 }
 assert.ok(cookie, 'The test Web session did not authenticate')
 const api = async (route, { method = 'GET', value, bytes, status = 200, type = 'json' } = {}) => {
-  const headers = { cookie }
+  const native = !shared || route === 'voice/native' || route === 'integration'
+  const headers = native ? { cookie } : { authorization: 'Bearer ' + access, origin: shared.origin }
   if (value !== undefined) headers['content-type'] = 'application/json'
   if (bytes) headers['content-type'] = 'audio/wav'
-  const res = await fetch(new URL('/api/audio-workbench/' + route, target), {
+  const res = await fetch(new URL('/api/audio-workbench/' + route, native ? target : shared), {
     method, headers, body: bytes || (value === undefined ? undefined : JSON.stringify(value)),
     redirect: 'error', signal: AbortSignal.timeout(30000),
   })
@@ -38,7 +40,21 @@ const api = async (route, { method = 'GET', value, bytes, status = 200, type = '
 }
 const post = (route, value, status) => api(route, { method: 'POST', value, status })
 assert.equal((await api('health')).ok, true)
+const integration = await api('integration')
+assert.equal(integration.mcp.owner, 'plugin')
+const launch = await post('open', { page: 'recordings' })
+shared = new URL(launch.url)
+assert.equal(shared.hostname, '127.0.0.1')
+assert.equal(shared.protocol, 'http:')
+assert.notEqual(shared.origin, target.origin)
+const claim = await fetch(shared.origin + '/session', {
+  method: 'POST', redirect: 'error', headers: { origin: shared.origin, 'x-realvoice-ticket': shared.hash.slice(1) },
+})
+assert.equal(claim.status, 200)
+access = (await claim.json()).access
+assert.ok(access)
 const settings = await api('settings')
+assert.equal(settings.fixed, true)
 assert.equal(path.resolve(settings.effective.path), path.resolve(root), 'Wrong recording library: refusing mutation')
 assert.equal(settings.effective.custom, false)
 assert.deepEqual((await api('recordings')).recordings, [], 'Use an empty disposable recording library')
@@ -83,7 +99,7 @@ try {
   assert.equal(restored.input.active,false)
   assert.equal(restored.input.selected,initial.input.selected)
   assert.equal(restored.input.automatic,initial.input.automatic)
-  console.log('PASS official voice input selection and restoration; read-aloud provider visible')
+  console.log('PASS shared ASR selection, DSH dictation registration and restoration, read-aloud provider visible')
   const imported = await api('recordings/import?title=compat-fixture.wav',{method:'POST',bytes:audio,status:201})
   id=imported.id
   assert.match(id,/^[a-f0-9-]{36}$/)

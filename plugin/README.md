@@ -1,12 +1,15 @@
-# RealVoice · 真声
+# RealVoice
 
-**RealVoice 帮助 DeepSeek Harness（DSH）中的模型分析复杂音频，并结合声音和画面理解视频。**
+**RealVoice 是你和 AI 助手共用的本地音频工作台。**
 
-在会话里附上录音或视频。真声把对白、音量变化和背景声按时间对齐，还能在声响前后提取视频帧。你可以问「两句话之间响了几声？」或「这一声是击球还是球落地？」再按时间戳回到原片段核对。
+可以在浏览器里独立使用，也可以通过 MCP 接入 Codex、Claude Code 或 DeepSeek Harness（DSH）。比如，让助手转写访谈，在工作台点时间戳回听、改正人名，再让助手按校对稿导出字幕。同一资料库里的录音、音色、工程和任务可以跨客户端继续使用。
 
-语音工作台还支持语音转文字、文字转语音、字幕校对、多角色配音和语音对话。
-
-[网球声画重建演示](https://fourzkw.github.io/dsh-realvoice/) · [相同对白的对照实验](https://github.com/fourzkw/dsh-realvoice#两句话之间发生了什么) · [中文指南](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.zh.md) · [English guide](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/DETAIL.md)
+| 在工作台里 | 可以做什么 |
+| --- | --- |
+| [录音与分析](./docs/audio-understanding.md) | 从录音或视频音轨制作 SRT、TXT 和 Markdown。按关键词查原话，按声音找相似片段，回听停顿和重叠发言。 |
+| [语音合成](./docs/tts-engine.md) | 把校对过的句子做成旁白，或为多个角色分配音色，调整台词间隔，合成一份 WAV。 |
+| [音色库](./docs/tts-engine.md#音色库与参考音色) | 用同一句话对比不同引擎的朗读效果。一个音色可以保存多段朗读和歌唱样本，翻唱优先用歌唱样本，没有时可复用朗读样本。 |
+| [歌曲翻唱](./docs/studio.md) | 分离人声与伴奏，只换主唱并保留和声，或按独唱参考提取指定歌手。支持免训练换声、选段试听和两版混音对比，可导出 WAV、MP3 或分轨 ZIP。 |
 
 ## 快速开始
 
@@ -16,26 +19,36 @@
 请按 https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md 帮我安装或升级 RealVoice 并验证。
 ```
 
-手动操作请看 [RealVoice 1.0.0 安装与升级指南](https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md)。旧录音和字幕保留在 DSH，参考音色需另行确认才会共享。以下功能说明对应 DSH 插件 0.29.2。
+旧录音可从「DSH 历史」逐条导入音频，字幕和会话保留在 DSH。参考音色需另行确认才会共享。[手动升级 DSH 插件](./docs/mcp.md#升级旧版-dsh-插件) · [更新已有的 MCP 连接](./docs/mcp.md#更新已有的-mcp-连接)
 
-## 在会话里分析复杂音频和视频
+### 手动安装
 
-- **分析多人访谈**　问「说到交付日期时，两个人有没有同时说话？」启用说话人分段后，模型可以对照转写和发言时间，找出可能重叠的片段。
-- **查找相似声音**　配置 YAMNet 并扫描音轨后，可以用一小段原声查找相似片段。配置 CLAP 后还可以用「门铃」等词查找。
-- **对照声音和画面**　附上 MP4 或 WebM，问「前十秒是提示音先响，还是按钮先变色？」真声可以在提示音前后多取几帧，让支持图片的会话模型核对按钮的变化。
+准备 Node.js 22.13+、FFmpeg 和 FFprobe。在终端安装 RealVoice 1.0.0，检查本机环境，再打开工作台。
 
-会话工具向 AI 提供带时间的文字和可用的视频帧，不直接传递原始音频。按需启用本机 Gemma 4 或自定义本机音频服务后，可以让本机模型分析选定片段，遇到疑点再复听。[原声分析与检索](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/audio-understanding.md)
+```sh
+npm install -g dsh-realvoice@1.0.0
+realvoice home
+realvoice doctor
+realvoice studio
+```
 
-## 语音工作台
+默认打开「歌曲翻唱」。做字幕可用 `realvoice studio recordings`，配音可用 `realvoice studio tts`。
 
-- **语音转文字**　在「录音与分析」转写，点击时间戳回听和校对。原文保留供对照，校对稿可导出 SRT、TXT 或 Markdown。
-- **文字转语音**　点转写段旁的「配音」生成旁白，或在「语音合成」按角色逐行输入台词。可分别选择音色、调整停顿，合成一份 WAV。
-- **听写与对话**　麦克风将文字填入草稿，声波按钮开启语音对话，停顿后自动发送。按 Esc 结束对话。
+**安装包不含模型和用户素材。** 查看音量与停顿、混合已有干声和伴奏无需额外模型。用 `realvoice studio models` 查看可用引擎、设备余量和[模型配置说明](./docs/model-runtimes.md)。转写、声音检索、分轨和换声按需配置。支持的托管模型可预热、定时释放或加载后常驻。
 
-## 引擎与数据
+## 接入 AI 助手
 
-录音转写默认使用本机 SenseVoice。朗读和听写默认跟随 DSH。Windows 用户可用已安装的系统音色合成 WAV。需要本机 FunASR 或 GPT-SoVITS V5 Turbo 时，可在「模型管理」复制配置提示词，也可以查阅[本机运行环境说明](https://github.com/fourzkw/dsh-realvoice/blob/main/plugin/docs/realvoice-runtime.md)。
+只用浏览器可跳过这一步。以 Codex 为例，先预览，显示「待接入」后再执行第二条。
 
-安装包不含模型权重。远程服务会收到相应的音频或文字。提交给会话的转写、分析结果和画面会进入所选模型的上下文。
+```sh
+realvoice setup codex --dry-run
+realvoice setup codex
+```
 
-[反馈问题](https://github.com/fourzkw/dsh-realvoice/issues)
+其他客户端把 `codex` 换成 `claude` 或 `dsh`。只在需要接入所有可用客户端时选 `all`。重连后让助手调用 `realvoice_status` 核对版本和交换目录。三个客户端使用同一组 [MCP 工具](./docs/mcp.md#工具)。DSH 插件还提供主面板、会话侧栏、原生听写、朗读和语音对话。[注册与验证](./docs/mcp.md#接入客户端)
+
+首次使用后，服务在本机后台运行。用 `realvoice status` 查看固定地址，已授权的浏览器可以收藏。用 `realvoice start`、`realvoice stop` 或 `realvoice restart` 管理进程。
+
+仅导入已获许可的音频和音色。接入同一资料库的助手可以读取其中的录音和文稿，工具返回的内容可能进入会话模型的上下文。一次性工作台链接仅供本机使用。
+
+[中文指南](./docs/DETAIL.zh.md) · [English](./docs/DETAIL.md) · [配置技能](./skills/realvoice-setup/SKILL.md) · [反馈](https://github.com/fourzkw/dsh-realvoice/issues)

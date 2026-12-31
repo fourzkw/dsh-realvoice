@@ -2,10 +2,12 @@ import { fileURLToPath } from 'node:url'
 import { promises as fs } from 'node:fs'
 import { extensions, sherpaAsr } from './model-catalog.js'
 import { requireModel, resolveModel } from './model-files.js'
+import { modelOutputs } from './local-runtime.js'
 import { createAsrWorkers } from './managed-asr.js'
 import { VoiceError } from './voice-profile.js'
 import { inspectWav } from './speech.js'
 import { renderTemporary } from './dialogue.js'
+import { enabledReferences } from './reference-voice.js'
 import { freeVram } from './gemma-memory.js'
 
 const script = fileURLToPath(new URL('../tools/asr/model_worker.py', import.meta.url))
@@ -41,13 +43,11 @@ export function createManagedModels(store, references, start, probe = freeVram) 
   async function synthesis(id, preview) {
     const entry = await resolveModel(store, id)
     if (extensions[entry.runtime || id]?.kind !== 'tts') throw failed()
-    const voices = !entry.available ? [] : entry.voice ? [entry.voice] : (await references.list())
-      .filter(row => row.engine === id && row.enabled)
-      .map(({ id, name, language }) => ({ id, name, language, kind: 'reference', versionId: id }))
+    const voices = !entry.available ? [] : entry.voice ? [entry.voice] : await enabledReferences(references, id)
     return {
       mode: entry.runtime || id, engine: id, label: entry.name || extensions[id]?.name || id, source: 'local', configured: entry.configured,
       available: entry.available && voices.length > 0, remote: false, voices, maxTextLength: 1200,
-      message: entry.reason || (voices.length ? '' : '请在音色库为 IndexTTS 新建、试听并启用已授权的参考音色。'),
+      message: entry.reason || (voices.length ? '' : '请在音色库用 IndexTTS 试听并启用一个参考音色。'),
       speeds: [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2],
       async synthesize({ text, signal, outputPath, speed, voice, voiceVersion }) {
         if (!entry.available) throw new VoiceError('model-unavailable', entry.reason, 409)
@@ -55,8 +55,8 @@ export function createManagedModels(store, references, start, probe = freeVram) 
         try {
           const ref = preview || grant?.voice
           const stop = grant ? AbortSignal.any([grant.signal, signal].filter(Boolean)) : signal
-          await run(entry, stop, { op: 'synthesize', text, speed, output: outputPath,
-            reference: ref?.reference, language: ref?.language })
+          await modelOutputs(entry.root, [outputPath], stop, output =>
+            run(entry, stop, { op: 'synthesize', text, speed, output, reference: ref?.reference, language: ref?.language }), 60 * 1024 * 1024)
           const stat = await fs.lstat(outputPath).catch(() => null)
           if (!stat?.isFile() || stat.size > 60 * 1024 * 1024) throw failed()
           const info = inspectWav(await fs.readFile(outputPath, { signal: stop }).catch(() => {

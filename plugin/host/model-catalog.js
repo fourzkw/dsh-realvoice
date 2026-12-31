@@ -8,7 +8,7 @@ export const extensions = Object.freeze({
   piper: { name: 'Piper', kind: 'tts', framework: 'sherpa-onnx', ram: 512,
     description: '轻量离线朗读，按已安装音色合成。' },
   indextts: { name: 'IndexTTS 2.5', kind: 'tts', framework: 'PyTorch', ram: 8192, cuda: 6144,
-    description: '使用独立授权的参考音色进行单人或多角色配音。' },
+    description: '在音色库试听并启用已有的参考音色，用于单人或多角色配音。' },
   midasheng: { name: 'MiDashengLM 0.6B', kind: 'understanding', framework: 'MiDasheng llama.cpp', ram: 1536,
     description: '轻量原声描述，需要专用服务器和投影文件。' },
   lfm3: { name: 'LFM3-Audio-2B', kind: 'understanding', framework: 'llama.cpp', ram: 3072,
@@ -24,5 +24,6 @@ export const localSynthesis = idsFor('tts')
 
 // Named instances may use a supported worker protocol without inheriting
 // reference-voice grants, live microphone access or startup warm-up.
-export const customModelId = id => typeof id === 'string' && /^user-[a-z0-9][a-z0-9_-]{0,47}$/.test(id)
+export const customModelPattern = /^user-[a-z0-9][a-z0-9_-]{0,47}$/
+export const customModelId = id => typeof id === 'string' && customModelPattern.test(id)
 export const namedRuntimes = [...sherpaAsr, 'piper']

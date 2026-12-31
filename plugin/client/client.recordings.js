@@ -5,32 +5,23 @@ window.__ModuleLoader__.load({
     return { create }
 
     function create({
-      h, MAX_SIZE_LABEL, MAX_DURATION_LABEL, INK, MUTED, LINE, BRAND, DANGER, SUCCESS, styles,
-      iconRefresh, formatClock, formatBytes, formatDate,
+      h, MAX_SIZE_LABEL, MAX_DURATION_LABEL, INK, LINE, BRAND, DANGER, SUCCESS, styles,
+      iconRefresh, voiceIcon, formatClock, formatDate,
     }) {
       function RecordingsPage(props) {
         const {
-          recordings, loaded, rootInfo, sessionAudio, attachingId, busy,
-          onOpen, onDelete, onRefresh, onImport, onImportAttachment,
+          recordings, loaded, rootInfo, busy, onImport, onOpen, onDelete, onRefresh,
         } = props
+        const empty = recordings.length === 0
         return h('div', { style: styles.home },
           h('div', { style: styles.homeToolbar },
             h('span', { style: styles.sectionLabel }, `录音 · ${recordings.length}`),
             h('span', { style: styles.spacer }),
             h('button', { type: 'button', style: styles.iconButton, title: '刷新列表', onClick: onRefresh }, iconRefresh),
           ),
-          h('div', { style: styles.homeList },
-            recordings.length === 0
-              ? h('div', { style: styles.homeEmpty },
-                  h('div', { style: styles.emptyIcon }, '🎙'),
-                  h('div', { style: styles.emptyTitle }, loaded ? '还没有录音' : '正在读取…'),
-                  h('div', { style: styles.emptyText },
-                    `点击右上角「导入录音」，或把音频文件拖到这个面板里。支持 WAV、MP3、M4A、AAC、OGG、FLAC，单个文件不超过 ${MAX_SIZE_LABEL}、时长不超过 ${MAX_DURATION_LABEL}。`,
-                  ),
-                  h('div', { style: { marginTop: 12 } },
-                    h('button', { type: 'button', style: { ...styles.primaryButton, ...(busy ? styles.disabled : {}) }, disabled: busy, onClick: onImport }, '导入录音'),
-                  ),
-                )
+          h('div', { style: empty ? styles.homeEmpty : styles.homeList },
+            empty
+              ? h(RecordingImport, { loaded, busy, onImport })
               : recordings.map(recording => h('div', { key: recording.id, style: styles.homeRow },
                   h('button', {
                     type: 'button', title: recording.title, onClick: () => onOpen(recording),
@@ -47,30 +38,28 @@ window.__ModuleLoader__.load({
                   ),
                   h('button', { type: 'button', style: styles.button, 'aria-label': '分析 · ' + recording.title,
                     onClick: () => onOpen(recording, 'analysis') }, '分析'),
-                  h('button', { type: 'button', style: styles.listDelete, title: '删除这条录音',
+                  h('button', { type: 'button', style: styles.listDelete, title: '删除这条录音', 'aria-label': '删除录音 · ' + recording.title,
                     onClick: () => onDelete(recording) }, '×'),
                 )),
           ),
-          sessionAudio.length > 0
-            ? h('div', { style: styles.homeSection },
-                h('div', { style: { fontSize: 11, color: MUTED, marginBottom: 2 } }, `会话附件 · ${sessionAudio.length}`),
-                sessionAudio.map((item) => {
-                  const existing = recordings.find((recording) => recording.id === item.recordingId)
-                  return h('div', { key: item.attachmentId, style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 } },
-                    h('span', { title: item.name, style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11 } }, item.name),
-                    h('span', { style: { fontSize: 10, color: MUTED } }, item.bytes ? formatBytes(item.bytes) : ''),
-                    h('button', {
-                      type: 'button', style: { ...styles.button, ...(!existing && busy ? styles.disabled : {}) },
-                      disabled: !existing && busy,
-                      onClick: () => (existing ? onOpen(existing) : onImportAttachment(item)),
-                    }, existing ? '打开' : (attachingId === item.attachmentId ? '导入中…' : '导入')),
-                  )
-                }),
-              )
-            : null,
           rootInfo?.path
-            ? h('div', { style: styles.homeSection }, h('div', { style: styles.hint }, `录音保存在：${rootInfo.path}`))
+            ? h('details', { style: styles.homeSection },
+                  h('summary', { style: styles.summary }, '录音存储位置'),
+                  h('div', { style: styles.pathText }, rootInfo.path))
             : null,
+        )
+      }
+
+      function RecordingImport({ loaded, busy, onImport }) {
+        if (!loaded) return h('div', { style: { ...styles.muted, margin: 'auto' }, role: 'status' }, '正在读取录音…')
+        return h('button', {
+          type: 'button', className: 'rv-upload', disabled: busy, onClick: onImport,
+          style: { width: '100%', maxWidth: 560, margin: 'auto', flex: 'none' },
+        },
+          voiceIcon('wave', 36),
+          h('strong', null, busy ? '正在导入录音…' : '拖入录音，或点击选择文件'),
+          h('span', null, 'WAV、MP3、M4A、AAC、OGG、FLAC', h('br'),
+            h('span', { style: { whiteSpace: 'nowrap' } }, `最大 ${MAX_SIZE_LABEL} · 最长 ${MAX_DURATION_LABEL}`)),
         )
       }
 

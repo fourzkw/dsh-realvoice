@@ -1,12 +1,109 @@
-# <img src="./plugin/icon.svg" width="36" height="36" alt=""> RealVoice · 真声
+# <img src="./plugin/icon.svg" width="36" height="36" alt=""> RealVoice
 
-**RealVoice 帮助 DeepSeek Harness（DSH）中的模型分析复杂音频，并结合声音和画面理解视频。**
+**RealVoice 是你和 AI 助手共用的本地音频工作台。**
 
-在会话里附上录音或视频，直接提问。真声把对白、音量变化和背景声按时间对齐。模型可以找出说话间隙里的提示音，也可以根据击球声定位到球员挥拍的画面。点击时间戳就能回到原片段核对。
+你可以在浏览器里独立使用，也可以接入 Codex、Claude Code 或 DeepSeek Harness（DSH）。在对话里安排任务，在工作台听原声、改字幕、对比音色和混音。连接同一资料库的助手可以接着做，无需重新导入素材。
 
-在语音工作台里，你可以用[语音转文字](#从录音到字幕)生成字幕，用[文字转语音](#从台词到配音)制作旁白或多角色配音，也可以[直接和 AI 语音对话](#在会话里用声音交流)。
+[一句话安装或升级](#安装) · [手动安装](#手动安装) · [接入 AI 助手](./plugin/docs/mcp.md) · [选择引擎](#选择引擎) · [DSH 语音对话](#在会话里用声音交流) · [整体架构](./REALVOICE-ARCHITECTURE.md) · [验收记录](./REALVOICE-ACCEPTANCE.md)
 
-[一句话安装或升级](#安装) · [网球声画演示](https://fourzkw.github.io/dsh-realvoice/) · [复杂音频分析](#分析复杂音频) · [音视频联合分析](#按时间核对声音和画面) · [回听与复核](#回听与复核) · [English guide](./plugin/docs/DETAIL.md)
+## 从原声到成品
+
+| 想做什么 | 在工作台里怎么做 |
+| --- | --- |
+| [分析和检索原声](#分析复杂音频) | 问「这两句话之间响了几声」，或用一声提示音搜索同一录音里的相似声音。点时间戳回听核对。 |
+| [整理访谈和字幕](#从录音到字幕) | 导入录音或视频音轨，整段转写，逐句对照原文校正。导出带时间轴的 SRT 或 TXT、Markdown 文稿。 |
+| [制作旁白和对白](#从台词到配音) | 把校对好的句子送去配音，或给剧本中的角色分别选音色，调整语速和停顿，合成一份 WAV。 |
+| [分轨、翻唱和混音](#只换主唱保留和声) | 从整曲分出主唱、和声和伴奏，或对照独唱片段提取指定歌手。可选一段试听，也可直接制作整曲。 |
+
+### 从访谈原话到一段旁白
+
+> 转写这段访谈，找出提到交付日期的原话，打开录音给我听。
+
+在工作台点时间戳，听清日期后改正字幕并保存。回到对话就可以说「按校对稿导出 SRT，把确认日期的那句话做成旁白」。助手读取你保存的版本，工作台仍保留识别原文。
+
+在[音色库](#配音和翻唱共用音色)保存一段自己的朗读，既能给这句旁白配音，也能用来翻唱。以后补充歌唱样本，新翻唱会优先选用它，已有作品仍沿用原来的样本和引擎。
+
+## 安装
+
+新老用户都可以把这句话发给能在本机执行命令的 Agent。
+
+```text
+请按 https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md 帮我安装或升级 RealVoice 并验证。
+```
+
+Agent 会按[安装指南](./INSTALL.md)检查现有版本、配置客户端并验证。旧录音和字幕保留在 DSH，音色迁移需单独确认。[手动升级 DSH 插件](./plugin/docs/mcp.md#升级旧版-dsh-插件) · [更新已有的 MCP 连接](./plugin/docs/mcp.md#更新已有的-mcp-连接)
+
+### 手动安装
+
+准备 Node.js 22.13+、FFmpeg 和 FFprobe。在终端安装 [RealVoice 1.0.0](https://www.npmjs.com/package/dsh-realvoice/v/1.0.0) 并打开工作台。
+
+```sh
+npm install -g dsh-realvoice@1.0.0
+realvoice doctor
+realvoice studio
+```
+
+<details>
+<summary>从源码打包安装（PowerShell）</summary>
+
+在仓库根目录运行下列命令。
+
+```powershell
+Push-Location plugin
+$archive = (npm pack --ignore-scripts --json | ConvertFrom-Json).filename
+npm install -g --offline --ignore-scripts "./$archive"
+Pop-Location
+realvoice doctor
+realvoice studio
+```
+
+</details>
+
+安装包兼容名为 `dsh-realvoice`，没有 npm 运行时依赖。用 `realvoice --version` 核对版本。上面的命令会打开独立工作台，保留现有客户端配置。
+
+**安装包不含模型。** 可以先查看录音的音量与停顿，或混合已有干声和伴奏。转写、原声问答、按声音检索、分轨和换声等功能需要[配置相应引擎](#选择引擎)。
+
+按需选择 `realvoice setup codex`、`realvoice setup claude` 或 `realvoice setup dsh`。先加 `--dry-run` 预览，显示「待接入」后再去掉它执行。想接入全部可用客户端时才选 `realvoice setup all`。[注册与验证](./plugin/docs/mcp.md#接入客户端)
+
+| 使用入口 | 打开方式 |
+| --- | --- |
+| Codex | 新开会话，让 Agent 调用 `realvoice_open_workbench`，在右侧浏览器打开返回的本机链接。 |
+| Claude Code | 用 `claude mcp get realvoice` 核对注册。终端中运行 `realvoice studio` 即可在系统浏览器打开同一个工作台。 |
+| DeepSeek Harness | 首次初始化 Desktop 后完全退出再安装，重启后从主导航、会话侧栏或工具结果进入。独立 Web 配置用 `--profile web`。仅使用命令行时支持 [MCP 配置补丁](./plugin/docs/mcp.md)。 |
+| 独立使用 | `realvoice studio` 可以单独启动。可附加 `recordings`、`tts`、`models` 等页面名。 |
+
+## 常驻服务和工作台
+
+首次使用或运行 `realvoice start` 后，关闭客户端仍可从浏览器访问工作台。运行 `realvoice status` 查看本机固定地址。第一次在新浏览器中访问时，先通过 `realvoice studio` 或客户端授权。服务重启时保留原标签页即可自动重连。[服务管理和访问说明](./plugin/docs/mcp.md#打开工作台)。
+
+### 资料和隐私
+
+`realvoice home` 显示资料库。三个客户端通过同一目录共享模型、音色、录音、转写、工程和任务。首次接入已有库可给 `setup` 传 `--home` 和专用绝对路径。不同资料库不会自动合并。工具只通过资料 ID 或交换目录内的普通文件名读写素材。录音和转写可能包含敏感信息，接入同一资料库的 Agent 可以按工具权限读取，结果也可能进入会话模型的上下文。
+
+DSH 朗读、工作台配音和各端 Agent 共用同一套本机音色。DSH 保留自己的选择和语速。升级时可[迁入旧版已启用的参考音色](./plugin/docs/mcp.md#迁入旧版-dsh-音色)。
+
+DSH 旧记录保留在宿主目录。在「DSH 历史」或「会话与历史」中点击导入，即可把所选附件、旧录音或配音的音频复制到共享库，原有字幕和会话信息留在宿主。内嵌工具按钮只携带目标页面或 ID，点击后再申请本机访问链接。首次授权链接只能使用一次，浏览器可续期。默认本机处理，使用自定义服务前请核对配置和数据去向。
+
+## 选择引擎
+
+用 `realvoice studio models` 打开统一模型管理。Agent 可通过 `realvoice_models` 读取检测结果。在工作台检查内存余量、复制模型接入说明、登记本机服务、预热或释放支持的模型。托管模型默认空闲 10 分钟释放，可单独设为 1 至 1440 分钟或加载后常驻。未配置的能力会显示缺少的组件。
+
+| 用途 | 选择 |
+| --- | --- |
+| [录音转写](./plugin/docs/asr-engine.md) | Zipformer、Qwen3-ASR、Paraformer、Fun-ASR-Nano 或兼容本机转写服务。 |
+| [语音合成](./plugin/docs/tts-engine.md) | Piper、Windows 系统声音、IndexTTS 2.5、GPT-SoVITS V5 Turbo 或自定义合成服务。 |
+| [原声分析](./plugin/docs/audio-understanding.md) | 先核对时间戳与电平，按需配置说话人分段、声音检索或本机音频理解模型。 |
+| [歌曲翻唱](./plugin/docs/studio.md) | 分离、歌手提取、去混响与换声模型按需配置。仅混合已有干声和伴奏时可以跳过换声。 |
+
+[随包模型接入技能](./plugin/skills/realvoice-setup/SKILL.md) · [扩展模型与本机服务](./plugin/docs/model-runtimes.md) · [运行环境和资源管理](./plugin/docs/realvoice-runtime.md)
+
+## 在会话里用声音交流
+
+在 DSH 里可以用麦克风听写，让助手朗读回复。开启语音对话后，还能打断朗读、补充要求或排队发送。在 **DSH 语音** 里可以跟随宿主或选择可用的本机引擎，工作台的配音设置单独保存。使用云端语音时，所选服务会收到音频或文字。[DSH 使用说明](./plugin/docs/DETAIL.zh.md)
+
+## 回听与复核
+
+从 **录音与分析** 导入素材，使用本机时间戳转写和测量结果核对原声。以下示例和截图取自早期版本，当前工作台入口以本页上方说明为准。
 
 ## 分析复杂音频
 
@@ -30,48 +127,11 @@
 
 </details>
 
-## 按时间核对声音和画面
-
-> 这段网球视频里，哪些是击球声，哪些是落地声？请标出时间，结合前后画面说明。看不清的地方单独列出。
-
-真声可以先从音轨中找出短响，在选定的声响前后多取几帧。支持图片的会话模型就能对照球拍的位置和球的运动方向，判断当时是球拍触球，还是球落地反弹。
+### 按时间核对声音和画面
 
 **[在线演示 · 网球声画重建](https://fourzkw.github.io/dsh-realvoice/)**　点击击球声或落地声，同步回看原片和球路。这个案例结合声音和逐帧画面，用 17 个击球点和 20 个落地点拟合了一个回合的轨迹。
 
-分析录屏时也可以问「前 10 秒是提示音先响，还是按钮先变色？」如果提示音和按钮变色都发生在相邻两帧之间，仅凭这两帧就无法确定先后。
-
-## 安装
-
-新老用户都可以把这句话发给能在本机执行命令的 Agent。
-
-```text
-请按 https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md 帮我安装或升级 RealVoice 并验证。
-```
-
-Agent 会按[安装指南](./INSTALL.md)检查现有版本、配置客户端并验证。旧录音和字幕保留在 DSH，音色迁移需单独确认。
-
-### 手动安装
-
-准备 Node.js 22.13+、FFmpeg 和 FFprobe。在终端安装 RealVoice 1.0.0，检查本机环境，再打开工作台。
-
-```sh
-npm install -g dsh-realvoice@1.0.0
-realvoice home
-realvoice doctor
-realvoice studio
-```
-
-上面的命令打开独立工作台。接入 Codex、Claude Code 或 DSH 请按[客户端配置步骤](./INSTALL.md#3-只处理选中的客户端)操作。已有 DSH 插件时先看[升级步骤](./INSTALL.md#已有-dsh-插件)，仅更新全局工具可能仍会加载旧插件。
-
-安装指南面向 npm 正式版 1.0.0。以下 DSH 功能说明对应本仓库的 0.29.2 源码。
-
-工作台无需先开会话。两个入口共用资料库，聊天附件要在来源会话里导入。已在 Windows x64、DSH `0.3.0-rc.4` 与 `0.4.0-rc.1` 的独立 Web 配置验证工作台；0.29.2 保留原有工具、语音服务及数据接口，未增加宿主版本上界。详见[兼容性验收](./REALVOICE-ACCEPTANCE.md#0292-dsh-040-rc1-兼容性)和 [npm 安装包](https://www.npmjs.com/package/dsh-realvoice)。Linux（含 Android proot）按 `/proc/meminfo` 的 `MemAvailable` 估算内存余量。系统预留随机器内存自动调整，范围为 768 至 4096 MiB。可在 `realvoice.json` 中用 `memoryReserveMiB` 指定固定值。详见[内存保护与手动释放](./plugin/docs/realvoice-runtime.md#内存保护与手动释放)。
-
-从 **0.29.0** 起，可在「模型管理 → 添加本机服务」登记多个转写、合成或原声理解模型。已安装的本机服务可以按用途直接选用。Host 配置文件还可增加兼容的命令桥或 sherpa-onnx 实例。详见[登记自己的模型](./plugin/docs/model-runtimes.md#登记自己的模型)。
-
-## 回听与复核
-
-会话支持音频、MP4 和 WebM 附件，单个文件最大 500 MiB，最长 4 小时。分析长视频时，可以指定时间段和音轨，再追问其中几秒。
+网页演示展示了如何用声音定位视频画面。当前共享 MCP 接口以音轨和文字结果为主。视频中的画面需另行核对。
 
 ### 回听原片段
 
@@ -80,10 +140,6 @@ realvoice studio
 ### 让本机模型复听
 
 原声模型默认关闭。在「模型管理 → 原声理解」启用 Gemma 4 或自定义本机音频服务后，可以针对片段提问。如果模型漏掉了测到的声音，真声可以再取出那几秒让它复听。结果仍有分歧时，保留测量值和模型描述，供你核对。[配置与复听规则](./plugin/docs/audio-understanding.md)
-
-### 会话里的 AI 收到什么
-
-DSH 会话工具把转写、测量值、时间戳和可用的声音描述作为文字传给会话模型，支持图片时也能提供视频帧。原声音频不会通过这个工具传给会话模型。启用本机原声分析时，所选片段交给本机音频模型处理。
 
 <details>
 <summary>查看完整时间轴和长录音的检索选项</summary>
@@ -133,70 +189,35 @@ Mia：We have time. Did you bring the recorder?
 
 </details>
 
-想用自己的声音朗读或配音，可以在本机配置 GPT-SoVITS V5 Turbo。到 **音色库 → 添加参考音色**，选取本人或已获明确授权的 3 至 10 秒清晰独白，核对原话，试听后再启用。[参考音色设置](./plugin/docs/tts-engine.md#音色库与参考音色)
+## 配音和翻唱共用音色
 
-## 在会话里用声音交流
+只使用自己的录音或已获授权的素材。一个音色可以保存多段样本。配置 SoulX-Singer-SVC 或 Seed-VC 后，凭参考片段就能换声，无需为每个音色单独训练模型。
 
-| 想做什么 | 操作和结果 |
-| --- | --- |
-| 先检查文字，再发送 | 点输入框的麦克风听写，识别结果填入草稿，由你确认发送。 |
-| 连续和 AI 对话 | 点麦克风旁的声波按钮。停顿后，识别文字会**自动发送**到当前会话，原有草稿保留。再点一次或按 Esc 结束。 |
-| 一边听一边补充 | 打开「说话打断朗读」后可直接开口。任务进行中，可以立即补充要求，也可以把下一件事排队。 |
-| 只听结论 | 点回复下的朗读按钮，或告诉 AI「屏幕上保留详细步骤，口头只说结论和下一步」。 |
+- **从朗读开始**　在「音色库 → 添加朗读」选取 3 至 10 秒清晰独白，回听并核对原话。保存后，在同一张卡片上用相同例句对比兼容引擎的效果，点「用于合成」制作旁白。[参考音色设置](./plugin/docs/tts-engine.md#音色库与参考音色)
+- **补充歌唱样本**　在同一音色下点「补充歌唱」，从干声或分离出的主唱中选取 3 至 20 秒独唱。新翻唱优先使用歌唱样本，没有时可复用朗读样本。歌唱样本不会自动用于朗读。
 
-朗读和听写默认跟随 DSH，可在 **语音交互** 分别切换。使用原有朗读和麦克风按钮前，请在 DSH 插件页启用对应功能。
+## 只换主唱，保留和声
 
-## 选择引擎
+在「歌曲翻唱」中导入已获授权的整曲，选好演唱音色。展开「更多设置 → 人声分离与处理」，选择「分离主唱与和声」。如果要在两人轮唱中只换其中一人，改用「按歌手提取」，提供一段原歌手的独唱作为参考。相似音色和重叠演唱可能造成串音，建议先试听难分的几句。
 
-安装包不含模型权重。这里的「本机」指运行 DSH Host 的电脑。
+选取副歌的 15 秒，点「生成试听」。在制作历史中循环播放，切换主唱、和声与混音时会保留播放位置。调低伴奏再生成一次，可以在同一段落切到「上版混音」比较。只改音量时可复用已有分轨和换声结果。
 
-| 任务 | 从哪里开始 | 按需扩展 |
-| --- | --- | --- |
-| [原声分析](./plugin/docs/audio-understanding.md) | 先用已有转写和声学测量核对时间。 | 在「原声理解」启用 Gemma 4、MiDashengLM、LFM3-Audio-2B 或自定义本机音频服务，针对片段提问。 |
-| [录音转写](./plugin/docs/asr-engine.md) | 默认使用本机 SenseVoice，首次使用可能需要下载模型。 | 本机 Zipformer、Qwen3-ASR、Paraformer、Fun-ASR-Nano、兼容 OpenAI 的本机转写服务，或 DeepSeek 云端识别。 |
-| [语音合成](./plugin/docs/tts-engine.md) | Windows 上可以先试已安装的系统音色。 | Piper、IndexTTS 2.5、GPT-SoVITS V5 Turbo、DeepSeek 云端或自定义合成服务。 |
+可以直接点「生成整曲」，也可以保存草稿，让助手按已保存的工程版本继续制作。混音可下载 WAV 或 MP3，各轨可单独下载或打包成对齐的 WAV 分轨 ZIP。[分轨、去混响、伴奏对齐与混音指南](./plugin/docs/studio.md)
 
-[按硬件选择和安装本机模型](./plugin/docs/model-runtimes.md)。在 **模型管理** 中可以复制模型配置提示词、查看内存余量、预热模型或释放闲置模型。准备环境后点击「重新检测」。处理视频或压缩音频时，部分格式还需要本机 FFmpeg。[本机运行环境与配置步骤](./plugin/docs/realvoice-runtime.md)
-
-### 资料和隐私
-
-录音、转写和合成历史默认保存在 DSH 数据目录。切换会话或工作区后，仍可从同一资料库访问已导入的录音。原始附件仅限来源会话读取。
-
-本机处理的转写文字、分析结果和抽取画面在提交到会话后会进入所选模型的上下文。使用 DeepSeek 云端语音时，真声会在首次发送音频或文字前分别询问，可在「设置 → 隐私与授权」撤回。自定义远程引擎也会收到相应输入。
-
-[完整中文指南](./plugin/docs/DETAIL.zh.md) · [反馈问题](https://github.com/fourzkw/dsh-realvoice/issues)
-
-## AI 安装说明
-
-请按[安装与升级指南](./INSTALL.md)检测现有安装、配置目标客户端并验证连接。用户另有模型需求时，再按所用版本的说明配置模型。
-
-## AI 模型配置说明
-
-以下步骤适用于旧版 DSH 插件。只安装或升级时跳过本节。
-
-1. **检查本机环境。** 在运行 DSH Host 的电脑上核对系统、CPU、可用内存、GPU 与可用显存、剩余磁盘空间，以及已有模型和依赖。可调用 `audio_workbench_models` 的 `{"action":"status"}` 查看内存与模型状态。无法检测的项目请标明，不要猜测。
-2. **按用途推荐。** 优先复用现有模型。转写和按时间核对声音可以先用 SenseVoice 与本机声学测量。需要针对原声提问时，再评估 Gemma 4。需要区分发言人或查找相似声音时，按需加入对应组件。参考[内存与显存要求](./plugin/docs/realvoice-runtime.md)和[原声分析配置](./plugin/docs/audio-understanding.md)。
-3. **先给出方案。** 说明推荐理由、使用 CPU 还是 GPU、哪些模型已有、还需下载什么，以及预计下载量和磁盘占用。资源不足时给出更轻量的方案，说明会少哪些能力。等用户确认后再下载或修改配置。
-4. **配置并验证。** 按已装版本的说明配置选定模型，保留其他设置。在「模型管理」重新检测，用合成样例验证目标功能，报告实际运行设备、测试结果和未能验证的部分。
-
-<details>
-<summary>开发者指南 · 源码打包与测试</summary>
+## 开发与验证
 
 日常改动从 `develop` 新建短期分支，提交 PR 时把目标分支选为 `develop`。`main` 保留稳定版本。分支命名、检查和发布步骤见[贡献指南](./CONTRIBUTING.md)。
 
-在项目根目录执行以下命令。插件无需编译，安装包 `dsh-realvoice-<版本号>.tgz` 会生成在项目根目录。
-
-```sh
+```powershell
 cd plugin
-npm pack --pack-destination ..
-node --test --test-concurrency=1 test/*.test.mjs
+npm test
+py -3 -B test/studio.py
+npm pack --ignore-scripts --dry-run
 ```
 
-[插件清单](./plugin/package.json)中的 `files` 定义发布范围。浏览器界面位于 [client](./plugin/client)，宿主服务位于 [host](./plugin/host)，本机引擎桥接脚本位于 [tools](./plugin/tools)。
+[包清单](./plugin/package.json)控制分发范围。[mcp](./plugin/mcp) 提供命令和协议，[host](./plugin/host) 管理业务与存储，[web](./plugin/web) 与 [client](./plugin/client) 提供工作台，[dsh](./plugin/dsh) 对接宿主。[设计沿革](./DESIGN.md)与[验收记录](./REALVOICE-ACCEPTANCE.md)保留了旧版背景。真实客户端验收脚本置于 `plugin/test`，不随 npm 包分发。
 
-[项目设计](./DESIGN.md)和[验证记录](./REALVOICE-ACCEPTANCE.md)中提到的历史安装包、验收截图和带音频的交互原型仅保留在本机。
-
-</details>
+[完整中文指南](./plugin/docs/DETAIL.zh.md) · [English guide](./plugin/docs/DETAIL.md) · [反馈问题](https://github.com/fourzkw/dsh-realvoice/issues)
 
 ## 开源协议
 

@@ -341,5 +341,5 @@ export function createArchive(store, codec, withSource, chooseTrack) {
       job.controller.abort()
     }
   }
-  return { archive, search, preview, forget }
+  return { archive, search, preview, forget, isBusy: () => !!job || previewing }
 }

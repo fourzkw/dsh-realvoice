@@ -49,7 +49,7 @@ window.__ModuleLoader__.load({
             error || status?.message || (phase === 'loading' ? '正在预热本机 V5 Turbo，首次加载需要一些时间…'
               : phase === 'speaking' ? 'V5 Turbo 正在合成…'
               : phase === 'ready' ? 'V5 Turbo 已就绪 · ' + (status.playback === 'semantic' ? '流式朗读' : '分句朗读')
-              : cold ? 'V5 Turbo 尚未加载。提前预热可以缩短等待时间。' : '正在读取模型状态…')),
+              : cold ? '首次使用时加载 V5 Turbo。' : '正在读取模型状态…')),
           phase && phase !== 'speaking' ? h('button', {
             type: 'button', style: styles.linkButton, disabled: pending, onClick: () => act(cold ? 'prepare' : 'release'),
           }, cold ? '预热 V5 Turbo' : phase === 'loading' ? '取消预热' : '释放模型') : null,
@@ -99,7 +99,7 @@ window.__ModuleLoader__.load({
         return { state, pending, change, issue, loadError, clearError: () => setIssue(null) }
       }
 
-      function NativeControls({ native, registry, saving, onRefresh, startup, onManage, children }) {
+      function NativeControls({ native, registry, saving, onRefresh, onManage, children }) {
         const { state, pending, change, issue, loadError } = native
         function select(channel, label, choices) {
           const status = state?.[channel]
@@ -129,7 +129,6 @@ window.__ModuleLoader__.load({
           },
             select('output', '朗读引擎', engineChoices(registry?.tts, 'read')),
             children,
-            startup('tts', state?.output?.choice),
             loadError ? h('div', { style: styles.inlineError, role: 'alert' }, loadError) : null,
           ),
           h(SettingsCard, { title: '听写', badge: h('button', {
@@ -137,7 +136,6 @@ window.__ModuleLoader__.load({
           }, '识别模型') },
             select('input', '听写引擎', engineChoices(registry?.asr, 'dictate')),
             state?.input?.active ? h('div', { style: styles.fieldHint }, '识别结果填入输入框，可编辑后再发送。') : null,
-            startup('asr', state?.input?.choice),
           ),
         )
       }
@@ -204,7 +202,7 @@ window.__ModuleLoader__.load({
         )
       }
 
-      function CallOptions({ settings, save, disabled, active }) {
+      function CallOptions({ settings, save, disabled }) {
         const [prompt, edit] = useState(settings.callPrompt || '')
         const select = (label, key, choices, locked = false) => h(VoiceSelect, {
           label, value: settings[key], choices, disabled: disabled || locked,
@@ -237,7 +235,6 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.fieldHint }, '只在通话会话生效，随请求发送给当前模型，可能保留在会话历史中。请勿填写秘密。'),
           h('button', { type: 'button', style: styles.linkButton, disabled: disabled || prompt === (settings.callPrompt || ''),
             onClick: () => save({ callPrompt: prompt.trim() }) }, '保存提示词'),
-          active ? h('div', { style: styles.noticeCard }, '保存语音设置会结束本次通话。') : null,
         )
       }
 
@@ -304,18 +301,12 @@ window.__ModuleLoader__.load({
           onChange: conversationEngine => save({ conversationEngine }),
         })
         const warmup = h(TurboWarmup, { version: native.state?.revision })
-        function startup(kind, engine) {
-          const item = native.state?.warmups?.find(row => row.kind === kind && row.engine === engine)
-          if (!item) return null
-          return h(VoiceToggle, {
-            label: '启动时自动预热 ' + item.name, value: item.enabled, disabled: busy,
-            hint: native.issue?.target === item.id ? native.issue.message : item.message || item.hint,
-            onChange: enabled => native.change('warmup', item.id, enabled),
-          })
-        }
+        const warmups = native.state?.warmups?.filter(item => item.kind === 'tts'
+          ? item.engine === native.state.output?.choice || (!linked && item.engine === 'v5turbo')
+          : item.kind === 'asr' && (item.engine === native.state.input?.choice || item.engine === inputEngine)) || []
         return h('div', { style: styles.settingsBody },
           h('div', { style: wide ? twoColumns : undefined },
-            h(NativeControls, { native, registry, saving, startup, onManage, onRefresh: refresh },
+            h(NativeControls, { native, registry, saving, onManage, onRefresh: refresh },
               nativeTurbo ? fields(turbo, voiceSelection(turbo, catalog), false, saveTurbo) : null,
               nativeTurbo ? warmup : null,
               panelError ? h('div', { style: styles.inlineError, role: 'alert' }, panelError, retry) : null,
@@ -325,6 +316,7 @@ window.__ModuleLoader__.load({
             title: '语音对话',
             description: '点击输入框里听写旁的声波按钮开始对话，停顿后自动发送。',
           },
+            state.mic ? h('div', { style: styles.noticeCard }, '保存语音设置会结束本次通话。') : null,
             h('div', { style: wide ? { ...twoColumns, columnGap: 24 } : undefined },
               h('div', { style: { minWidth: 0 } },
                 conversationEngine,
@@ -335,10 +327,9 @@ window.__ModuleLoader__.load({
                 ) : fields(settings, conversation, true, save),
                 linked && !nativeTurbo && activity ? h(VoiceControls, { voice, state }) : null,
                 !linked && !nativeTurbo ? warmup : null,
-                !linked && !nativeTurbo ? startup('tts', 'v5turbo') : null,
                 disclaimer ? h('div', { style: { ...styles.fieldHint, marginTop: 6 } }, disclaimer) : null,
-                provider === 'deepseek' && !settings.allowDeepSeekTts && conversation.available && (reply !== 'off' || settings.announce)
-                  ? h('div', { style: styles.noticeCard }, '自动朗读已暂停。开始语音对话时可确认发送文字用于合成。') : null,
+                inputEngine === 'deepseek' || provider === 'deepseek'
+                  ? h('div', { style: styles.fieldHint }, '使用 DeepSeek 云端时，识别会发送音频，朗读会发送文字，可能产生费用。') : null,
                 h('div', { style: voiceGrid },
                   h(VoiceSelect, {
                     label: '语音识别', value: inputEngine, choices: engineChoices(registry?.asr, 'listen'),
@@ -349,7 +340,6 @@ window.__ModuleLoader__.load({
                     onChange: reply => save({ reply }), disabled: saving,
                   }),
                 ),
-                inputEngine !== native.state?.input?.choice ? startup('asr', inputEngine) : null,
                 h('div', { style: { ...styles.fieldHint, marginTop: 6 } },
                   reply === 'brief' ? '提取最后一条回复的首尾句。'
                     : reply === 'off' ? '也可点击回复下的朗读按钮。' : '只读新回复的正文。',
@@ -360,9 +350,20 @@ window.__ModuleLoader__.load({
                     ? h('div', { style: styles.noticeCard }, '未找到本地识别服务。') : null,
               ),
               h('div', { style: wide ? { borderLeft: '1px solid ' + LINE, paddingLeft: 24, minWidth: 0 } : undefined },
-                h(CallOptions, { key: profile.settings.callPrompt, settings, save, disabled: saving, active: !!state.mic }),
-                h(VoiceToggle, { label: '说话打断朗读', hint: '开口可打断旧声音。关闭后播放期间暂停检测。建议佩戴耳机。', value: settings.interrupt, onChange: interrupt => save({ interrupt }), disabled: saving }),
-                h(VoiceToggle, { label: '播报任务结果', hint: '在使用工具的回合结束时提示完成或报错。', value: settings.announce, onChange: announce => save({ announce }), disabled: saving }),
+                h(VoiceToggle, { label: '说话打断朗读', hint: '关闭后，朗读期间暂停听取语音。建议佩戴耳机。', value: settings.interrupt, onChange: interrupt => save({ interrupt }), disabled: saving }),
+                h(VoiceToggle, { label: '播报任务结果', hint: '工具执行结束后播报完成或报错。', value: settings.announce, onChange: announce => save({ announce }), disabled: saving }),
+                h('details', { style: styles.details },
+                  h('summary', { style: styles.summary }, '通话高级设置'),
+                  h(CallOptions, { key: profile.settings.callPrompt, settings, save, disabled: saving }),
+                ),
+                warmups.length ? h('details', { style: styles.details },
+                  h('summary', { style: styles.summary }, '启动时自动预热'),
+                  warmups.map(item => h(VoiceToggle, {
+                    key: item.id, label: '启动时自动预热 ' + item.name, value: item.enabled, disabled: busy,
+                    hint: native.issue?.target === item.id ? native.issue.message : item.message || item.hint,
+                    onChange: enabled => native.change('warmup', item.id, enabled),
+                  })),
+                ) : null,
               ),
             ),
           ),
