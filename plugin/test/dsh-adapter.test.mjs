@@ -77,8 +77,57 @@ async function harness(t) {
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
     return routes.get(new URL(req.url).pathname).fetch(req)
   }
-  return { api, privateHome, sessions, services, routes, dispose, registration: () => registration, agent: client(home, version) }
+  return { api, home, privateHome, sessions, services, routes, dispose, registration: () => registration, agent: client(home, version) }
 }
+
+test('DSH dictation and live chat use the selected HTTP recognizer on the shared worker', async t => {
+  const { api, home, routes, services, sessions } = await harness(t)
+  sessions.set('a', {})
+  const calls = []
+  const server = http.createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = Buffer.concat(chunks)
+    if (req.url === '/health') return res.end('{"ok":true}')
+    if (req.url === '/transcribe') {
+      const { engine, audio, language } = JSON.parse(body)
+      calls.push([engine, language, wav.equals(await fs.readFile(audio))])
+      return res.end(JSON.stringify({ ok: true, segments: [{ text: engine, startMs: 0, endMs: 900 }] }))
+    }
+    const form = await new Response(body, { headers: req.headers }).formData()
+    calls.push([form.get('model'), form.get('language'), wav.equals(Buffer.from(await form.get('file').arrayBuffer()))])
+    res.end(JSON.stringify({ text: form.get('model') }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address()
+  await fs.mkdir(home, { recursive: true })
+  const models = { 'user-voice': { name: 'Voice', kind: 'asr', runtime: 'http', model: 'registered', port } }
+  const registry = path.join(home, 'models-v1.json')
+  await fs.writeFile(registry, JSON.stringify({ version: 1, models }))
+  await fs.writeFile(path.join(home, 'asr-engine.json'), JSON.stringify({ mode: 'http', baseUrl: 'http://127.0.0.1:' + port }))
+  const engines = services.get('realVoiceEngines')
+  let revision = 0
+  const route = prefix + 'voice/listen'
+  const listen = () => routes.get(route).fetch(new Request('http://localhost' + route
+    + '?sessionId=a&requestId=voice-test&revision=' + revision, { method: 'POST', body: wav }))
+  for (const [engine, text] of [['paraformer', 'paraformer'], ['user-voice', 'registered']]) {
+    await engines.check(engine, 'asr')
+    const result = await engines.listen(engine, { audio: wav, language: 'zh' }, AbortSignal.timeout(8000))
+    assert.equal(result.text, text)
+    const response = await api('voice/profile', { revision, inputEngine: engine })
+    assert.equal(response.status, 200)
+    revision = (await response.json()).settings.revision
+    assert.equal((await api('voice/check-input?sessionId=a&revision=' + revision)).status, 200)
+    assert.deepEqual(await (await listen()).json(), { text, engine })
+  }
+  await fs.writeFile(registry, JSON.stringify({ version: 1, models: {} }))
+  await assert.rejects(engines.check('user-voice', 'asr'), { code: 'asr-unavailable' })
+  assert.equal((await api('voice/check-input?sessionId=a&revision=' + revision)).status, 409)
+  assert.equal((await (await listen()).json()).error, 'asr-unavailable')
+  assert.deepEqual(calls, [['paraformer', 'zh', true], ['paraformer', 'auto', true],
+    ['registered', 'zh', true], ['registered', null, true]])
+})
 
 test('DSH has no local voice management routes or host-specific catalog override', async t => {
   const { routes, privateHome } = await harness(t)
@@ -209,4 +258,48 @@ test('legacy recordings and speech only cross on selection without private metad
   assert.deepEqual(visible.items.map(item => item.durationMs).sort(), [1000, 2000])
   for (const value of [recordingId, synthesisId, 'private', 'secret']) assert.ok(!JSON.stringify(visible).includes(value))
   for (const kind of ['recordings', 'syntheses']) assert.equal((await agent('realvoice_library', { kind })).total, 0)
+})
+
+test('native reading and chat share a registered local TTS but keep separate presets and no history', async t => {
+  const { home, services, agent, api, sessions } = await harness(t)
+  sessions.set('a', {})
+  const posts = []
+  const server = http.createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    posts.push({ url: req.url, ...JSON.parse(Buffer.concat(chunks)) })
+    res.writeHead(200, { 'content-type': 'audio/wav' })
+    res.end(wav)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const id = 'user-speech'
+  const model = { kind: 'tts', runtime: 'http', port: server.address().port, model: 'sample', name: 'Local', voices: ['demo'] }
+  await fs.mkdir(home, { recursive: true })
+  const file = path.join(home, 'models-v1.json')
+  await fs.writeFile(file, JSON.stringify({ version: 1, models: { [id]: model } }))
+  const engines = services.get('realVoiceEngines')
+  assert.ok((await engines.catalog('tts')).find(row => row.id === id).uses.includes('read'))
+  await engines.check(id, 'tts')
+  const stream = () => engines.speak('demo', AbortSignal.timeout(8000), id)
+  const pcm = Buffer.concat(await Array.fromAsync(stream()))
+  assert.equal(pcm.length, 48000 * 2)
+  assert.equal(pcm.readInt16LE(6), wav.readInt16LE(46))
+  assert.deepEqual(posts, [{ url: '/v1/audio/speech', input: 'demo', model: 'sample', voice: 'demo', speed: 1, response_format: 'wav' }])
+  const save = patch => api('voice/profile', patch)
+  assert.equal((await save({ revision: 0, inputEngine: id })).status, 409, 'TTS cannot receive microphone audio')
+  const change = await save({ revision: 0, conversationEngine: id, speed: 1.25, voiceId: 'demo',
+    readingPresets: { [id]: { speed: 0.9 } } })
+  assert.equal(change.status, 200)
+  const say = () => api('voice/say?sessionId=a&requestId=chat-test', { revision: 1, text: 'chat', provider: 'deepseek' })
+  const response = await say()
+  assert.equal(response.status, 200)
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), wav)
+  await Array.fromAsync(stream())
+  assert.deepEqual(posts.slice(1).map(p => [p.input, p.speed]), [['chat', 1.25], ['demo', 0.9]])
+  assert.equal((await agent('realvoice_library', { kind: 'syntheses' })).total, 0)
+  await fs.writeFile(file, JSON.stringify({ version: 1, models: {} }))
+  await assert.rejects(stream().next(), { code: 'tts-bad-provider' })
+  assert.equal((await (await say()).json()).error, 'bad-voice')
+  assert.equal(posts.length, 3)
 })

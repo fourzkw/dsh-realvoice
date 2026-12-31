@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
         const [view, select] = useState('studio')
         const [attempt, reconnect] = useState(0)
         const [link, setLink] = useState()
+        const [waiting, setWaiting] = useState(true)
         const [error, fail] = useState('')
         const frame = useRef(null)
         const queued = useRef(null)
@@ -19,6 +20,7 @@ window.__ModuleLoader__.load({
           const controller = new AbortController()
           const { signal } = controller
           fail('')
+          setWaiting(true)
           ready.current = false
           setLink(null)
           request('/open', jsonPost(initial.current, signal)).then(result => {
@@ -30,14 +32,23 @@ window.__ModuleLoader__.load({
         useEffect(() => {
           if (!link) return
           const origin = new URL(link.url).origin
+          // A blocked iframe can fire load even when Chromium rendered no
+          // document. Only the authenticated workbench can confirm readiness.
+          const timer = setTimeout(() => {
+            if (!ready.current) fail('工作台未响应。请点击右上角的 ↻ 重新连接，或运行 realvoice studio 在浏览器中打开。')
+          }, 15000)
           const receive = event => {
             if (event.origin !== origin || event.source !== frame.current?.contentWindow || event.data !== 'realvoice:ready') return
             ready.current = true
+            clearTimeout(timer)
+            setWaiting(false)
+            fail('')
             if (queued.current) event.source.postMessage(queued.current, origin)
             queued.current = null
           }
           window.addEventListener('message', receive)
-          return () => window.removeEventListener('message', receive)
+          frame.current?.contentWindow?.postMessage('realvoice:ping', origin)
+          return () => { clearTimeout(timer); window.removeEventListener('message', receive) }
         }, [link])
         function activate(id, target, options) {
           const child = frame.current?.contentWindow
@@ -64,10 +75,11 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', title: '重新连接工作台', 'aria-label': '重新连接工作台',
               style: styles.iconButton, onClick: () => { activate('studio'); reconnect(n => n + 1) } }, '↻')),
           warning ? h('div', { role: 'status', style: styles.noticeCard }, warning) : null,
-          error ? h('p', { role: 'alert', style: styles.inlineError }, error) : null,
-          link ? h('iframe', { ref: frame, title: 'RealVoice', src: link.url, referrerPolicy: 'no-referrer',
+          view === 'studio' && error ? h('p', { role: 'alert', style: styles.inlineError }, error) : null,
+          view === 'studio' && waiting && !error ? h('p', { role: 'status', style: styles.muted }, '正在连接本机工作台…') : null,
+          link ? h('iframe', { key: link.url, ref: frame, title: 'RealVoice', src: link.url, referrerPolicy: 'no-referrer',
             allow: 'clipboard-write', hidden: view !== 'studio', style: { flex: 1, width: '100%', minHeight: 0, border: 0 } })
-            : view === 'studio' && !error ? h('p', { role: 'status', style: styles.muted }, '正在连接本机工作台…') : null,
+            : null,
           view === 'voice' ? h(HostVoice, { sessionId, wide: surface === 'main', activate }) : null,
           view === 'session' ? h(HostLibrary, { sessionId, activate }) : null)
       }

@@ -188,6 +188,23 @@ test('IndexTTS auditions a shared sample before its first grant, independent of 
   assert.deepEqual((await index()).voices, [])
 })
 
+test('a live Piper response has realtime startup priority and returns transient WAV audio', async t => {
+  const { store, requests } = await fixture(t)
+  const cold = store.resources.cold
+  const priorities = []
+  store.resources.cold = (kind, signal, prepare, priority) => {
+    priorities.push([kind, priority])
+    return cold(kind, signal, prepare, priority)
+  }
+  const tts = createTtsService({ store })
+  t.after(() => tts.dispose())
+  const result = await tts.speak('session', { provider: 'piper', text: '对话测试。', speed: 1.25 }, AbortSignal.timeout(4000))
+  assert.deepEqual(priorities, [['piper', 'realtime']])
+  assert.equal(requests.at(-1).speed, 1.25)
+  assert.deepEqual(result.audio, wav)
+  assert.deepEqual(await tts.history(store.bootstrap, 'session'), [])
+})
+
 test('Piper and IndexTTS use separate voices, audio output and grants', async t => {
   let release = 0
   const references = {

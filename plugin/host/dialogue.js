@@ -30,24 +30,15 @@ export async function renderTemporary(engine, request, store) {
 
 // All actors use one engine, so preserve the native sample rate, channel count
 // and sample width. Reject a changing format before committing any mixed file.
-function dataOf(wav, expected) {
+export function pcmDataOf(wav, expected) {
   const info = inspectWav(wav)
   if (!info || info.audioFormat !== 1 || ![1, 2].includes(info.channels)
     || info.bitsPerSample !== 16 || info.sampleRate < 8000 || info.sampleRate > 192000
-    || info.dataBytes % (2 * info.channels)) throw badLine()
+    || info.dataBytes % (2 * info.channels) || wav.readUInt32LE(info.dataOffset - 4) !== info.dataBytes) throw badLine()
   if (expected && (expected.sampleRate !== info.sampleRate || expected.channels !== info.channels)) {
     throw new VoiceError('line-format-changed', '角色音频的采样率或声道不一致，请使用输出格式一致的音色。')
   }
-  let offset = 12
-  while (offset + 8 <= wav.length) {
-    const size = wav.readUInt32LE(offset + 4)
-    if (wav.toString('ascii', offset, offset + 4) === 'data') {
-      if (size !== info.dataBytes) throw badLine()
-      return { data: wav.subarray(offset + 8, offset + 8 + size), info }
-    }
-    offset += 8 + size + (size & 1)
-  }
-  throw badLine()
+  return { data: wav.subarray(info.dataOffset, info.dataOffset + info.dataBytes), info }
 }
 
 export function validateLines(input, voices, maxTextLength) {
@@ -82,7 +73,7 @@ export async function renderDialogue(engine, request, lines, gapMs, store) {
       text: line.text, voice: line.voiceId, voiceVersion: line.versionId, speed: request.speed,
       model: request.model, signal: request.signal,
     }, store)
-    const { data, info } = dataOf(buffer, format)
+    const { data, info } = pcmDataOf(buffer, format)
     format = info
     if (i && gapMs) append(Buffer.alloc(Math.round(gapMs * info.sampleRate / 1000) * info.channels * 2))
     append(data)

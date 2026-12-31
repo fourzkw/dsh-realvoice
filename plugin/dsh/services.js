@@ -23,7 +23,7 @@ export function createHostServices(ctx, config, home, call) {
   const store = createStore(config)
   store.registry = createModelRegistry({ bootstrap: home })
   store.resources = createModelResources(store)
-  const profile = createVoiceProfile(store, () => ctx.get('realVoiceIntegration')?.output?.())
+  const profile = createVoiceProfile(store, () => ctx.get('realVoiceIntegration')?.output?.(), home)
   const speech = createOfficialSpeech(ctx, profile, store.resources)
   const ask = async (action, args, signal) => (await native(call, action, JSON.stringify(args), signal)).json()
   const models = (action, id, signal, options) => ask('warmup', { action, id, ...options }, signal)
@@ -33,11 +33,9 @@ export function createHostServices(ctx, config, home, call) {
   }
   const asr = {
     catalog: () => ask('asr'),
+    check: id => ask('check', { id, kind: 'asr' }),
     canWarmupLocally: id => models('supported', id),
     isManaged: async () => true,
-    managedRecognizer: (engine, signal) => ({
-      engine, transcribe: (audio, language) => listen(engine, { audio, language }, signal),
-    }),
   }
   // Only Harness can use its own cloud voice or play a historical
   // session artifact. Never pass its provider credentials to the worker.
@@ -48,7 +46,7 @@ export function createHostServices(ctx, config, home, call) {
     async status(refresh, provider) {
       if (provider === 'deepseek') return local.status(refresh, provider)
       const result = await voices(provider)
-      return { ...result, voices: result.presets }
+      return { ...result, voices: result.voices ?? result.presets }
     },
     voices,
     turboState: () => ask('turbo'),
@@ -64,7 +62,6 @@ export function createHostServices(ctx, config, home, call) {
   const base = createNativeEngines({ store, speech, tts, asr, profile, models, waitForProvider })
   const engines = {
     ...base,
-    check: id => ['sensevoice', 'v5turbo'].includes(id) ? base.check(id) : ask('check', { id }),
     listen: (id, input, signal) => id === 'sensevoice' ? base.listen(id, input, signal) : listen(id, input, signal),
   }
   const media = createMediaService(ctx, { store, speech, profile, waitForProvider, config, limits: IMPORT_LIMITS })

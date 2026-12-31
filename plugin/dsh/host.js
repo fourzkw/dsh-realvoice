@@ -11,7 +11,7 @@ const prefix = '/api/audio-workbench/'
 // impersonate the shared library. Existing chat links remain read-only.
 const hostRoutes = new Set([
   'health', 'voice/profile', 'voice/native', 'voice/engines', 'voice/turbo', 'voice/local',
-  'voice/call', 'voice/say', 'voice/cancel', 'voice/listen', 'voice/review', 'speech/prepare',
+  'voice/call', 'voice/say', 'voice/cancel', 'voice/listen', 'voice/check-input', 'voice/review', 'speech/prepare',
   'session-audio', 'tts', 'voices', 'recordings', 'audio', 'export', 'tts/audio', 'tts/history', 'studio/audio',
 ])
 

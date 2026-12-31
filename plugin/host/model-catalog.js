@@ -22,8 +22,8 @@ export const managedIds = ['gemma', 'v5turbo', 'paraformer', 'nano', ...extensio
 export const sherpaAsr = idsFor('asr')
 export const localSynthesis = idsFor('tts')
 
-// Named instances may use a supported worker protocol without inheriting
-// reference-voice grants, live microphone access or startup warm-up.
+// Named instances share the worker protocol, not a reference-voice grant or
+// a user selection. Microphone input still requires an explicit choice.
 export const customModelPattern = /^user-[a-z0-9][a-z0-9_-]{0,47}$/
 export const customModelId = id => typeof id === 'string' && customModelPattern.test(id)
 export const namedRuntimes = [...sherpaAsr, 'piper']

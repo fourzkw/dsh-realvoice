@@ -54,7 +54,7 @@ export function mountRoutes(core, register, ctx = {}) {
   }
   try {
     route('/api/audio-workbench/health', ['GET'], 'buffered', async () => json({ ok: true, version: 7, ...(core.config.shared ? { revision: core.revision } : {}) }))
-    registerVoiceRoutes({ ctx, onDispose, store, route, profile, media, speech, tts, asr, models, references, studio, json, readJson, sessionOf, waitForProvider })
+    registerVoiceRoutes({ ctx, onDispose, store, route, profile, media, speech, tts, asr, models, references, studio, nativeEngines: core.engines, json, readJson, sessionOf, waitForProvider })
     registerStudioRoutes({ ctx, store, studio, tts, route, sessionOf, readJson, json, serveFile })
     route('/api/audio-workbench/settings', ['GET', 'POST'], 'buffered', (request) => settingsRoute(ctx, store, tts, transcriptions, request, studio, core.config.shared))
     route('/api/audio-workbench/settings/picker', ['POST'], 'buffered', (request) => pickRoute(ctx, store, request))

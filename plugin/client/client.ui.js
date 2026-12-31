@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
 
       const API = web?.media || '/api/audio-workbench'
       const fetchAudio = web?.request || ((path, options) => fetch(API + path, options))
-      const VERSION = web?.version || '1.0.0'
+      const VERSION = web?.version || '1.1.0'
       const SAMPLE_RATE = 16000
       const MAX_IMPORT_BYTES = 500 * 1024 * 1024
       const MAX_RECORDING_MS = 4 * 60 * 60 * 1000
@@ -403,7 +403,7 @@ window.__ModuleLoader__.load({
 
       const forUse = (rows, use) => (rows || []).filter(row => row.uses.includes(use))
       const engineChoices = (rows, use) => forUse(rows, use).map(row => [row.id, row.name])
-      const followUnavailable = '当前无法沿用 DSH 朗读，请检查朗读服务或为对话单独选择 V5 Turbo。'
+      const followUnavailable = '当前无法沿用 DSH 朗读，请检查朗读服务或为对话单独选择可用的合成引擎。'
 
       function voiceName(voice) {
         return voice.id?.startsWith('win-')

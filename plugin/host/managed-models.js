@@ -49,14 +49,14 @@ export function createManagedModels(store, references, start, probe = freeVram) 
       available: entry.available && voices.length > 0, remote: false, voices, maxTextLength: 1200,
       message: entry.reason || (voices.length ? '' : '请在音色库用 IndexTTS 试听并启用一个参考音色。'),
       speeds: [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2],
-      async synthesize({ text, signal, outputPath, speed, voice, voiceVersion }) {
+      async synthesize({ text, signal, outputPath, speed, voice, voiceVersion, realtime = false }) {
         if (!entry.available) throw new VoiceError('model-unavailable', entry.reason, 409)
         const grant = id === 'indextts' && !preview ? await references.pinIndex(voice, voiceVersion) : null
         try {
           const ref = preview || grant?.voice
           const stop = grant ? AbortSignal.any([grant.signal, signal].filter(Boolean)) : signal
           await modelOutputs(entry.root, [outputPath], stop, output =>
-            run(entry, stop, { op: 'synthesize', text, speed, output, reference: ref?.reference, language: ref?.language }), 60 * 1024 * 1024)
+            run(entry, stop, { op: 'synthesize', text, speed, output, reference: ref?.reference, language: ref?.language }, realtime), 60 * 1024 * 1024)
           const stat = await fs.lstat(outputPath).catch(() => null)
           if (!stat?.isFile() || stat.size > 60 * 1024 * 1024) throw failed()
           const info = inspectWav(await fs.readFile(outputPath, { signal: stop }).catch(() => {
