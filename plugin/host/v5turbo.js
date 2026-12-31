@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { isFile, localEnv, runtimeFor, memoryReserveFor } from './local-runtime.js'
 import { inspectWav, pcmToWav } from './speech.js'
+import { enabledReferences } from './reference-voice.js'
 import { largeStartMiB } from './model-resources.js'
 
 const bridge = fileURLToPath(new URL('../tools/tts/v5turbo.py', import.meta.url))
@@ -26,7 +27,7 @@ const failure = code => code === 'memory'
   ? Object.assign(new Error(problems.memory), { code: 'turbo-memory' })
   : new Error(problems[code] || problems.inference)
 
-async function settings(store) {
+async function turboModel(store) {
   const runtime = await runtimeFor(store)
   if (!runtime?.config.tts) return null
   const { tts } = runtime.config
@@ -43,10 +44,18 @@ async function settings(store) {
     ...files.map(file => path.join(source, 'GPT_SoVITS/pretrained_models', file))]
   if (playback === 'semantic') required.push(path.join(source, 'GPT_SoVITS/TTS_infer_pack/streaming.py'))
   if (!(await Promise.all(required.map(isFile))).every(Boolean)) return null
+  return { runtime, source, python, playback }
+}
+
+async function settings(store) {
+  const model = await turboModel(store)
+  if (!model) return null
+  const { runtime, source, python, playback } = model
+  const { tts } = runtime.config
   const voices = []
   for (const row of tts.voices.slice(0, 40)) {
     const reference = runtime.locate(row?.file)
-    if (row?.authorized !== true || !/^[a-zA-Z0-9_-]{1,60}$/.test(row.id || '') || voices.some(v => v.id === row.id)
+    if (!row || (row.authorized !== undefined && row.authorized !== true) || !/^[a-zA-Z0-9_-]{1,60}$/.test(row.id || '') || voices.some(v => v.id === row.id)
       || !['zh', 'en', 'ja', 'yue', 'ko'].includes(row.language) || !/^[a-f0-9]{64}$/.test(row.sha256)
       || typeof row.prompt !== 'string' || !row.prompt.trim() || row.prompt.length > 400 || !await isFile(reference)) continue
     const stat = await fs.stat(reference)
@@ -55,11 +64,25 @@ async function settings(store) {
     const info = inspectWav(sample)
     if (!info || info.durationMs < 3000 || info.durationMs > 10000
       || createHash('sha256').update(sample).digest('hex') !== row.sha256) continue
-    voices.push({ id: row.id, name: String(row.name || row.id).slice(0, 60), language: row.language,
+    // A replacement recording starts a distinct profile.
+    const profileId = 'v5-' + createHash('sha256').update(row.id + ':' + row.sha256).digest('hex').slice(0, 32)
+    voices.push({ id: row.id, name: String(row.name || row.id).slice(0, 60), language: row.language, profileId, durationMs: info.durationMs,
       reference, prompt: row.prompt, digest: row.sha256 })
   }
   return { root: runtime.root, source, python, device: tts.device, playback, voices, cudaReserveMiB: runtime.config.cudaReserveMiB,
     memoryReserveMiB: await memoryReserveFor(store), warmupVoice: tts.warmupVoice, warmupEnglish: tts.warmupEnglish === true }
+}
+
+// Only these local presets have a verified source recording. Never infer a
+// reference from the display name or synthesize one from a system voice.
+export async function turboSamples(store) {
+  if (!store.fixed) return []
+  return (await settings(store).catch(() => null))?.voices || []
+}
+
+// A model can audition a first clip even before any voice has been enabled.
+export async function turboConfigured(store) {
+  return Boolean(await turboModel(store).catch(() => null))
 }
 
 function textLanguage(text, language) {
@@ -70,6 +93,7 @@ function textLanguage(text, language) {
 }
 
 export function createTurboEngine({ store, references, start = spawn, readSettings = settings }) {
+  const retention = store?.resources?.retention
   let active, admission
   let busy = false
   let disposed = false
@@ -77,6 +101,7 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
 
   function close(instance = active) {
     if (!instance || active !== instance) return
+    retention?.cancel(model)
     active = undefined
     instance.input.close()
     instance.child.stdin.destroy()
@@ -131,6 +156,10 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
     return { phase, message, playback: active?.playback, ...(active?.device ? { device: active.device } : {}) }
   }
 
+  function onIdle() {
+    if (state().phase === 'ready') retention?.ready(model, release)
+  }
+
   async function prepare({ signal, wait = false } = {}) {
     signal?.throwIfAborted()
     const config = await readSettings(store).catch(() => null)
@@ -140,7 +169,8 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
       message = missing
       return state()
     }
-    if (active?.loaded && active.key === modelKey(config)) return state()
+    if (active?.loaded && active.key === modelKey(config)) { onIdle(); return state() }
+    retention?.cancel(model)
     const controller = admission = new AbortController()
     let leave, loading
     try {
@@ -154,7 +184,7 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
         message = error.code === 'system-memory' ? error.message : problems.inference
         throw error
       }
-    } finally { admission = undefined }
+    } finally { admission = undefined; onIdle() }
     // Panel warmups still return immediately. A tool waits for the handshake,
     // and cancelling its wait must not evict a worker shared with a caller.
     if (wait && loading) {
@@ -195,6 +225,7 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
       clearTimeout(deadline)
       instance.preparing = undefined
       leave?.()
+      if (instance === active) onIdle()
     })
     return instance.preparing
   }
@@ -213,7 +244,7 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
     if (busy) throw new Error('V5 Turbo 正在合成，请稍后再试。')
     if (admission) throw new Error('V5 Turbo 正在等待加载，请稍后再试。')
     busy = true
-    // Only an in-flight synthesis has a deadline. A ready worker stays loaded.
+    retention?.cancel(model)
     const timeout = AbortSignal.timeout(300000)
     let signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
     let grant, leave
@@ -305,6 +336,7 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
           instance.child.stdin.write('{"op":"cancel"}\n')
         } else close(instance)
       }
+      onIdle()
     }
   }
 
@@ -317,19 +349,19 @@ export function createTurboEngine({ store, references, start = spawn, readSettin
 
   async function status() {
     const config = await readSettings(store).catch(() => null)
-    const voices = (config?.voices || []).map(({ id, name, language }) => ({ id, name, language, description: label }))
+    const voices = (config?.voices || []).map(({ id, name, language, profileId }) =>
+      ({ id, name, language, description: label, ...(store.fixed && profileId && { profileId }) }))
     if (config && references) {
-      for (const item of await references.list()) {
-        if (item.enabled && item.engine === model) voices.push({
-          id: item.id, kind: 'reference', name: item.name, language: item.language, versionId: item.id, description: '本机 V5 Turbo 参考音色',
-        })
+      for (const item of await enabledReferences(references, model)) {
+        if (!voices.some(row => row.id === item.id)) voices.push({ ...item, description: '本机 V5 Turbo 参考音色' })
       }
     }
     return {
       mode: model, label, engine: model, configured: !!config, available: voices.length > 0 && !disposed,
       message: voices.length ? '' : missing, source: 'local', remote: false, version: 'V5 Turbo',
       maxTextLength: 1200, voices, models: [model], defaultModel: model, speeds: [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2],
-      sampleRate: rate, stream: request => pcm(request, true), render,
+      sampleRate: rate, render,
+      stream: request => pcm(request, true),
       async synthesize(request) {
         const wav = await render(request)
         await fs.writeFile(request.outputPath, wav, { mode: 0o600, signal: request.signal })

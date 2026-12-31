@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { withRecordingLock } from '../host/storage.js'
 import { registerTestWorkbench } from './host-fixture.mjs'
 
 // Fake FunASR CLI: same one-line JSON stdin / NDJSON stdout protocol as
@@ -294,6 +295,36 @@ test('asr config rejects an invalid baseUrl instead of writing it', async () => 
   assert.equal(onDisk.mode, 'command')
 })
 
+test('a queued recording has one active job across both engine paths and can be cancelled before recognition', async t => {
+  const { routes, root, dataRoot } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const post = (name, body) => call(routes, name, { method: 'POST', body })
+  for (const engine of ['sensevoice', 'paraformer']) {
+    let requestId
+    // Hold the same recording lock as the importer so neither engine can finish before cancellation.
+    await withRecordingLock(await fs.realpath(dataRoot), RECORDING_ID, async () => {
+      const start = engine => post('transcribe', { id: RECORDING_ID, engine })
+      const first = await start(engine)
+      assert.equal(first.status, 202)
+      requestId = (await first.json()).task.requestId
+      const second = await (await start(engine === 'sensevoice' ? 'paraformer' : 'sensevoice')).json()
+      assert.equal(second.task.requestId, requestId)
+      assert.equal(second.task.engine, engine)
+      const speech = await (await call(routes, 'speech')).json()
+      assert.equal(speech.task.requestId, requestId)
+      assert.equal((await post('recordings/delete', { id: RECORDING_ID })).status, 409)
+      assert.equal((await post('asr/models', { migrate: true })).status, 409)
+      assert.equal((await post('transcribe/cancel', { id: RECORDING_ID })).status, 200)
+    })
+    const cancelled = await waitForTranscript(routes, body => body.task?.phase === 'cancelled')
+    assert.equal(cancelled.task.requestId, requestId)
+    assert.equal(cancelled.task.error, '已取消')
+    assert.equal((await (await call(routes, 'speech')).json()).task, null)
+    assert.equal((await post('transcribe/cancel', { id: RECORDING_ID })).status, 409)
+    assert.equal((await post('transcribe', { id: RECORDING_ID, retryId: requestId })).status, 409)
+  }
+})
+
 test('transcribing with an external engine stores its segments and engine name', async () => {
   const { routes, dataRoot } = await setup()
   const response = await call(routes, 'transcribe', {
@@ -329,9 +360,72 @@ test('transcribing with an external engine stores its segments and engine name',
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
   assert.equal(meta.transcription.status, 'done')
+  assert.equal(meta.transcription.engineId, 'paraformer')
   assert.equal(meta.transcription.engine, 'SeACo-Paraformer-large')
   assert.equal(meta.transcription.language, 'zh')
   assert.equal(meta.transcription.segmentCount, 2)
+})
+
+test('retranscription replaces engine metadata and counts, archives the previous edit and repairs legacy summaries on read', async t => {
+  const { routes, root, dataRoot } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const dir = path.join(dataRoot, 'recordings', RECORDING_ID)
+  const metaPath = path.join(dir, 'recording.json')
+  const submit = async engine => {
+    const response = await call(routes, 'transcribe', { method: 'POST', body: { id: RECORDING_ID, engine } })
+    assert.equal(response.status, 202)
+    const { task } = await response.json()
+    return waitForTranscript(routes, state => state.task?.requestId === task.requestId && state.task.phase === 'done')
+  }
+  const first = await submit('paraformer')
+  const edit = await call(routes, 'segment', { method: 'POST', body: {
+    recordingId: RECORDING_ID, segmentId: 'seg-1', text: '已校对', expectedRevision: first.transcript.revision,
+  } })
+  assert.equal(edit.status, 200)
+  const empty = await submit('sensevoice')
+  assert.equal(empty.status.engineId, 'sensevoice')
+  assert.equal(empty.status.segmentCount, 0)
+  assert.equal(empty.status.textRevision, empty.transcript.textRevision)
+  const current = await submit('nano')
+  assert.equal(current.status.engineId, 'nano')
+  assert.equal(current.status.segmentCount, 2)
+  assert.equal(current.status.textRevision, current.transcript.textRevision)
+  const oldFiles = (await fs.readdir(dir)).filter(name => name.startsWith('transcript-'))
+  assert.equal(oldFiles.length, 2)
+  const old = await Promise.all(oldFiles.map(async name => JSON.parse(await fs.readFile(path.join(dir, name), 'utf8'))))
+  assert.equal(old.find(row => row.engineId === 'paraformer').segments[0].editedText, '已校对')
+  const meta = JSON.parse(await fs.readFile(metaPath, 'utf8'))
+  assert.equal(meta.transcription.engineId, 'nano')
+  meta.transcription.engineId = 'sensevoice'
+  await fs.writeFile(metaPath, JSON.stringify(meta))
+  const transcriptPath = path.join(dir, 'transcript.json')
+  const legacy = { ...current.transcript }
+  delete legacy.engineId
+  await fs.writeFile(transcriptPath, JSON.stringify(legacy))
+  const list = await (await call(routes, 'recordings')).json()
+  assert.equal(list.recordings[0].transcription.engineId, 'nano')
+  const state = await (await call(routes, 'transcript', { query: '?id=' + RECORDING_ID })).json()
+  assert.equal(state.status.engineId, 'nano')
+  assert.equal(state.transcript.engineId, 'nano')
+  assert.equal(JSON.parse(await fs.readFile(metaPath, 'utf8')).transcription.engineId, 'sensevoice')
+  assert.equal(JSON.parse(await fs.readFile(transcriptPath, 'utf8')).engineId, undefined)
+})
+
+test('a failed retranscription before reading audio keeps the existing transcript and its summary', async t => {
+  const { routes, root, dataRoot } = await setup()
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const submit = engine => call(routes, 'transcribe', { method: 'POST', body: { id: RECORDING_ID, engine } })
+  assert.equal((await submit('paraformer')).status, 202)
+  const first = await waitForTranscript(routes, state => state.task?.phase === 'done')
+  const dir = path.join(dataRoot, 'recordings', RECORDING_ID)
+  await fs.rename(path.join(dir, 'audio.wav'), path.join(dir, 'unavailable.wav'))
+  assert.equal((await submit('nano')).status, 202)
+  const after = await waitForTranscript(routes, state => state.task?.phase === 'failed')
+  assert.ok(after.task.error)
+  assert.deepEqual(after.transcript, first.transcript)
+  assert.deepEqual(after.status, first.status)
+  const list = await (await call(routes, 'recordings')).json()
+  assert.deepEqual(list.recordings[0].transcription, first.status)
 })
 
 test('a command engine under memory pressure fails explicitly without changing engines', async () => {
@@ -340,7 +434,10 @@ test('a command engine under memory pressure fails explicitly without changing e
     method: 'POST', query: '?sessionId=session-test', body: { id: RECORDING_ID, engine: 'paraformer' },
   })
   assert.equal(response.status, 202)
-  const { transcript } = await waitForTranscript(routes, body => body.transcript?.status === 'failed')
+  const { transcript, status } = await waitForTranscript(routes, body => body.task?.phase === 'failed')
+  assert.equal(status.engineId, 'paraformer')
+  assert.equal(status.engine, transcript.engine)
+  assert.equal(status.segmentCount, 0)
   assert.match(transcript.error, /可用内存/)
   assert.equal(transcript.engineId, 'paraformer')
   assert.equal(transcript.segments.length, 0)

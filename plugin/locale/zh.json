@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "RealVoice · 真声",
-    "description": "帮助会话模型分析复杂音频，结合声音和画面理解视频。可按时间戳回听核对，也支持语音转文字、文字转语音、字幕校对、多角色配音和语音对话。",
+    "title": "RealVoice",
+    "description": "在 DSH 里接入 RealVoice MCP，打开共享音频工作台，使用会话附件、原生听写、朗读和语音对话。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

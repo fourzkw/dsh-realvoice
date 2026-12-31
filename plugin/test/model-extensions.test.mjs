@@ -7,6 +7,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { createModelRegistry } from '../host/model-registry.js'
 import { modelControls } from '../host/model-resources.js'
+import { modelOutputs } from '../host/local-runtime.js'
 import { createManagedModels } from '../host/managed-models.js'
 import { discoverModels, resolveModel } from '../host/model-files.js'
 import { createModelResources, recommendModels } from '../host/model-resources.js'
@@ -168,6 +169,25 @@ test('admission uses actual available memory and refuses unsafe CUDA initializat
   assert.equal(gpu.children.length, 0)
 })
 
+test('IndexTTS auditions a shared sample before its first grant, independent of Piper and V5', async t => {
+  const voice = { id: 'shared', name: '样例', enabledEngines: ['v5turbo'], language: 'zh' }
+  const references = { list: async () => [voice] }
+  const { store, children, requests } = await fixture(t, { references })
+  const index = () => store.managed.synthesis('indextts')
+  assert.equal((await index()).available, false)
+  assert.equal(children.length, 0)
+  const response = await store.managed.preview({ text: '试听', speed: 1, signal: AbortSignal.timeout(4000) },
+    { reference: 'sample.wav', language: voice.language })
+  assert.deepEqual(response, wav)
+  assert.equal(requests.at(-1).reference, 'sample.wav')
+  assert.deepEqual((await index()).voices, [])
+  voice.enabledEngines.push('indextts')
+  assert.deepEqual((await index()).voices.map(row => row.id), [voice.id])
+  assert.deepEqual((await store.managed.synthesis('piper')).voices.map(row => row.id), ['piper'])
+  voice.enabledEngines.pop()
+  assert.deepEqual((await index()).voices, [])
+})
+
 test('Piper and IndexTTS use separate voices, audio output and grants', async t => {
   let release = 0
   const references = {
@@ -234,4 +254,32 @@ test('GGUF services use matching projectors, provider-specific response formats 
     assert.equal(service.release(), true)
     assert.equal(service.phase(), 'cold')
   }
+})
+
+test('model outputs stage in the cache, reject invalid files and never replace existing work', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'rv-model-render-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const cache = path.join(root, 'cache', 'tmp')
+  const a = path.join(root, 'a.wav'), b = path.join(root, 'b.wav')
+  await fs.writeFile(b, 'keep')
+  await assert.rejects(modelOutputs(root, [a, b], null, async (first, second) => {
+    assert.equal(path.dirname(path.dirname(first)), cache)
+    await fs.writeFile(first, wav)
+    await fs.writeFile(second, wav)
+  }), { code: 'EEXIST' })
+  await assert.rejects(fs.stat(a), { code: 'ENOENT' })
+  assert.equal(await fs.readFile(b, 'utf8'), 'keep')
+  await assert.rejects(modelOutputs(root, [a], null, out => fs.writeFile(out, wav), 8), /Invalid model output/)
+  await assert.rejects(modelOutputs(root, [a], null, out => fs.link(b, out)), /Invalid model output/)
+  const stop = new AbortController()
+  await assert.rejects(modelOutputs(root, [a], stop.signal, async out => {
+    await fs.writeFile(out, wav)
+    stop.abort()
+  }), { name: 'AbortError' })
+  await modelOutputs(root, [a, undefined], null, (out, other) => {
+    assert.equal(other, undefined)
+    return fs.writeFile(out, wav)
+  })
+  assert.deepEqual(await fs.readFile(a), wav)
+  assert.deepEqual(await fs.readdir(cache), [])
 })

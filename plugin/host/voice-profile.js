@@ -1,6 +1,4 @@
-/** User settings are separate from the shared recording and synthesis library.
- * Cloud permission is never accepted on a recognition or synthesis request.
- */
+// DSH user settings are separate from the shared media library.
 import path from 'node:path'
 import { readJsonFile, writeJsonAtomic } from './storage.js'
 import { customModelId, managedAudio } from './model-catalog.js'
@@ -42,9 +40,6 @@ export const defaultProfile = Object.freeze({
   submitMs: 1200,
   sensitivity: 'normal',
   callPrompt: '通话时请用适合听的短句，先说结论。听到补充时，结合最新要求继续回答。',
-  // Remember each first-use confirmation. DSH owns credentials and service readiness.
-  allowDeepSeekAsr: false,
-  allowDeepSeekTts: false,
   understanding: 'off',
   gemmaVariant: 'e2b',
   gemmaVramMiB: 3072,
@@ -103,14 +98,21 @@ function effectiveVoice(current, output) {
 
 export function createVoiceProfile(store, getOutput = () => undefined) {
   const file = path.join(store.bootstrap, 'voice-profile.json')
-  const grants = { asr: new AbortController(), tts: new AbortController() }
   let localAsr = new AbortController()
   let writes = Promise.resolve()
 
   async function read() {
     const saved = await readJsonFile(file)
     if (saved?.schemaVersion === 1 && Object.hasOwn(saved, 'conversationEngine')) {
-      try { return checkedProfile(saved) } catch { /* Invalid preferences never grant access. */ }
+      try {
+        const settings = checkedProfile(saved)
+        // Do not start automatic cloud playback that an old profile had blocked.
+        if (saved.allowDeepSeekTts === false && effectiveVoice(settings, getOutput()).provider === 'deepseek') {
+          settings.reply = 'off'
+          settings.announce = false
+        }
+        return settings
+      } catch { /* Keep local defaults on invalid preferences. */ }
     }
     return { ...defaultProfile }
   }
@@ -145,12 +147,6 @@ export function createVoiceProfile(store, getOutput = () => undefined) {
         localAsr.abort(new VoiceError('local-asr-changed', '本机转写服务配置已更改，请重新开始。', 409))
         localAsr = new AbortController()
       }
-      for (const [type, flag] of [['asr', 'allowDeepSeekAsr'], ['tts', 'allowDeepSeekTts']]) {
-        if (current[flag] && !next[flag]) {
-          grants[type].abort(new VoiceError('cloud-disabled', '用户已撤回发送确认。', 409))
-          grants[type] = new AbortController()
-        }
-      }
       return settings
     })
     writes = save.catch(() => {})
@@ -166,19 +162,5 @@ export function createVoiceProfile(store, getOutput = () => undefined) {
     return resolve(current)
   }
 
-  async function cloudSignal(type, signal) {
-    // Pin the grant before the read so revocation also cancels a pending admission.
-    const grant = grants[type].signal
-    const current = await get()
-    if (!(type === 'asr' ? current.allowDeepSeekAsr : current.allowDeepSeekTts)) {
-      throw new VoiceError('cloud-disabled', type === 'asr'
-        ? '尚未确认向 DeepSeek 发送音频。请在「录音与分析」选择 DeepSeek 云端，点击「开始转写」并确认。'
-        : '尚未确认向 DeepSeek 发送文字。请在「语音合成」选择 DeepSeek 云端，点击「合成语音」并确认。', 403)
-    }
-    const combined = signal ? AbortSignal.any([signal, grant]) : grant
-    combined.throwIfAborted()
-    return combined
-  }
-
-  return { get, update, cloudSignal, localAsrSignal: () => localAsr.signal }
+  return { get, update, localAsrSignal: () => localAsr.signal }
 }

@@ -102,18 +102,17 @@ test('only known local IDs can satisfy a SenseVoice request', async t => {
   assert.equal(status.providerId, null)
   assert.equal(status.engines[0].available, false)
   assert.equal(status.engines.find(p => p.cloud).available, true)
-  assert.equal(status.engines.find(p => p.cloud).allowed, false)
+  assert.equal(status.engines.find(p => p.cloud).allowed, undefined)
   assert.equal((await call('speech/prepare', { providerId: deep.id })).status, 409)
   assert.equal((await call('voice/listen', phrase, 's1', '&revision=0&requestId=mic-sample')).status, 409)
   const imported = await call('recordings/import', phrase)
   const { id } = await imported.json()
   assert.ok(id)
   assert.equal((await call('transcribe', { id })).status, 409)
-  assert.equal((await call('transcribe', { id, engine: 'deepseek', allowDeepSeekAsr: true })).status, 403)
   assert.deepEqual(calls, [])
 })
 
-test('DSH readiness is independent from consent and unconfirmed cloud jobs never enter history', async t => {
+test('selected DSH cloud jobs run directly, discovery and offline providers never send', async t => {
   const { call, calls, services } = await fixture(t)
   const profile = await (await call('voice/profile')).json()
   assert.equal(profile.cloud.asr.available, true)
@@ -122,32 +121,26 @@ test('DSH readiness is independent from consent and unconfirmed cloud jobs never
   assert.equal(status.engine.available, true)
   assert.deepEqual(status.voices.map(v => v.id), ['stella', 'tide'])
   await call('voice/profile', { revision: 0, conversationEngine: 'follow' })
-  for (const input of [
-    { provider: 'deepseek', voiceId: 'tide', allowDeepSeekTts: true },
-    { provider: 'persona' },
-    { provider: 'deepseek', lines: [{ role: '甲', voiceId: 'tide', text: '甲' }, { role: '乙', voiceId: 'stella', text: '乙' }] },
-  ]) {
-    const response = await call('tts/synthesize', { ...input, text: '测试' })
-    assert.equal(response.status, 403)
-    assert.match((await response.json()).message, /确认.*文字/)
-  }
   assert.deepEqual(calls, [])
-  assert.deepEqual((await (await call('tts/history')).json()).records, [])
+  const response = await call('tts/synthesize', { provider: 'deepseek', voiceId: 'tide', text: '测试' })
+  assert.equal(response.status, 202)
+  for (let n = 0; n < 80 && !calls.length; n++) await delay(25)
+  assert.deepEqual(calls, [[synth.id, 'tide']])
   const offline = { phase: 'unavailable', reason: 'sign-in-required' }
   services.textToSpeech.snapshot = () => ({ selected: synth.id, providers: [{ ...synth, availability: offline }] })
   services.speechToText.snapshot = () => ({ providers: [{ ...deep, preparation: offline }, local] })
-  const { cloud } = await (await call('voice/profile', { revision: 1, allowDeepSeekTts: true, allowDeepSeekAsr: true })).json()
+  const { cloud } = await (await call('voice/profile')).json()
   for (const status of [cloud.asr, cloud.tts]) {
     assert.equal(status.available, false)
     assert.match(status.reason, /登录/)
   }
 })
 
-test('revision conflicts do not silently grant cloud access, preferences survive reload', async t => {
+test('revision conflicts are rejected and local preferences survive reload', async t => {
   const { call, store } = await fixture(t)
   const { settings } = await (await call('voice/profile')).json()
   assert.equal(settings.reply, 'off')
-  assert.equal(settings.allowDeepSeekAsr || settings.allowDeepSeekTts, false)
+  assert.ok(!('allowDeepSeekAsr' in settings || 'allowDeepSeekTts' in settings))
   const race = await Promise.all([0.75, 1.25].map(speed => call('voice/profile', { revision: 0, speed })))
   assert.deepEqual(race.map(r => r.status).sort(), [200, 409])
   assert.equal((await call('voice/profile', { revision: 1, allowDeepSeekAsr: 'yes' })).status, 400)
@@ -157,7 +150,7 @@ test('revision conflicts do not silently grant cloud access, preferences survive
   assert.equal(after.revision, 1)
   assert.ok([0.75, 1.25].includes(after.speed))
   assert.deepEqual((await (await call('voice/profile', undefined, 's2')).json()).settings, after)
-  assert.equal((await call('voice/profile', { revision: 1, allowDeepSeekTts: true }, 'missing')).status, 404)
+  assert.equal((await call('voice/profile', { revision: 1 }, 'missing')).status, 404)
   assert.equal((await call('voice/say', { revision: 1 }, 'missing')).status, 404)
   assert.equal((await call('voice/listen', phrase, 'missing')).status, 404)
 })
@@ -170,34 +163,33 @@ test('live recognition never creates recordings, ignores host auto/cloud prefere
   assert.equal((await mic(phrase.subarray(0, 7))).status, 400)
   assert.equal((await mic(Buffer.alloc(1920100))).status, 413)
   assert.equal((await mic(pcmToWav(new Int16Array(80), 24000))).status, 400)
-  await call('voice/profile', { revision: 0, inputEngine: 'deepseek', allowDeepSeekTts: true })
+  await call('voice/profile', { revision: 0, inputEngine: 'deepseek' })
   assert.equal((await mic()).status, 409)
-  assert.equal((await mic(phrase, 1)).status, 403)
-  await call('voice/profile', { revision: 1, allowDeepSeekAsr: true })
-  assert.equal((await (await mic(phrase, 2)).json()).engine, 'deepseek')
+  assert.equal((await (await mic(phrase, 1)).json()).engine, 'deepseek')
   assert.deepEqual(calls, [[local.id, 'auto'], [deep.id, 'auto']])
   const list = await (await call('recordings')).json()
   assert.equal((list.recordings || list.items).length, 0)
 })
 
-test('a provider replacement and a revoked grant block further requests', async t => {
+test('a provider replacement and an aborted request block further requests', async t => {
   const { ctx, services, store, calls } = await fixture(t)
   const profile = createVoiceProfile(store)
-  await profile.update({ revision: 0, allowDeepSeekAsr: true, allowDeepSeekTts: true })
+
   const speech = createOfficialSpeech(ctx, profile)
-  const signal = new AbortController().signal
+  const stop = new AbortController()
+  const signal = stop.signal
   const localReader = await speech.recognition('sensevoice', signal)
   services.speechToText.resolve = () => ({ provider: { info: deep } })
   await assert.rejects(localReader.transcribe(phrase), { code: 'provider-changed' })
   const reader = await speech.recognition('deepseek', signal)
   const speaker = await speech.synthesisStatus()
-  await profile.update({ revision: 1, allowDeepSeekTts: false, allowDeepSeekAsr: false })
-  await assert.rejects(reader.transcribe(phrase), { code: 'cloud-disabled' })
-  await assert.rejects(speaker.stream({ text: 'test', voice: 'tide', signal }).next(), { code: 'cloud-disabled' })
+  stop.abort()
+  await assert.rejects(reader.transcribe(phrase), { name: 'AbortError' })
+  await assert.rejects(speaker.stream({ text: 'test', voice: 'tide', signal }).next(), { name: 'AbortError' })
   assert.deepEqual(calls, [])
 })
 
-test('follow mode uses the current DSH voice, checks consent and rejects stale or unavailable providers', async t => {
+test('follow mode uses the current DSH voice and rejects stale or unavailable providers', async t => {
   const { call, calls, services } = await fixture(t)
   const output = { choice: 'official', selected: 'deepseek-tts', voice: 'tide' }
   services.realVoiceIntegration = { output: () => output }
@@ -207,14 +199,12 @@ test('follow mode uses the current DSH voice, checks consent and rejects stale o
   const { settings } = await (await call('voice/profile', { revision: 0, conversationEngine: 'follow' })).json()
   assert.equal(settings.provider, 'deepseek')
   assert.equal(settings.voiceId, 'tide')
-  assert.equal((await say(1)).status, 403)
-  await call('voice/profile', { revision: 1, allowDeepSeekTts: true })
-  const response = await say(2)
+  const response = await say(1)
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), pcm)
   output.voice = 'stella'
-  assert.equal((await say(2)).status, 409)
+  assert.equal((await say(1)).status, 409)
   output.selected = 'unsupported'
-  const unavailable = await call('voice/say', { revision: 2, text: '测试。' }, 's1', '&requestId=missing-voice')
+  const unavailable = await call('voice/say', { revision: 1, text: '测试。' }, 's1', '&requestId=missing-voice')
   assert.equal(unavailable.status, 409)
   assert.equal((await unavailable.json()).error, 'tts-unavailable')
   assert.deepEqual(calls, [[synth.id, 'tide']])
@@ -223,25 +213,23 @@ test('follow mode uses the current DSH voice, checks consent and rejects stale o
 test('streaming a voice keeps split samples intact, honors the persona and leaves no history', async t => {
   const { call, calls } = await fixture(t)
   const say = revision => call('voice/say', {
-    revision, text: '测试。', voiceId: 'stella', provider: 'deepseek', allowDeepSeekTts: true,
+    revision, text: '测试。', voiceId: 'stella', provider: 'deepseek',
   }, 's1', '&requestId=listen-test')
-  await call('voice/profile', { revision: 0, conversationEngine: 'follow', allowDeepSeekAsr: true })
-  assert.equal((await say(1)).status, 403)
-  await call('voice/profile', { revision: 1, allowDeepSeekTts: true })
-  assert.equal((await say(1)).status, 409)
-  const response = await say(2)
+  await call('voice/profile', { revision: 0, conversationEngine: 'follow' })
+  assert.equal((await say(0)).status, 409)
+  const response = await say(1)
   assert.equal(response.headers.get('content-type'), 'audio/pcm')
   assert.equal(response.headers.get('x-sample-rate'), '24000')
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), pcm)
   assert.deepEqual(calls, [[synth.id, 'tide']])
   assert.deepEqual((await (await call('tts/history')).json()).records, [])
-  const forged = await call('voice/say', { text: 'test', revision: 2, preview: true, provider: 'deepseek', voiceId: 'wrong' }, 's1', '&requestId=wrong-voice')
+  const forged = await call('voice/say', { text: 'test', revision: 1, preview: true, provider: 'deepseek', voiceId: 'wrong' }, 's1', '&requestId=wrong-voice')
   assert.equal(forged.status, 400)
 })
 
 test('other sessions cannot interrupt a pending utterance or read it back', async t => {
   const { services, call } = await fixture(t)
-  await call('voice/profile', { revision: 0, conversationEngine: 'follow', allowDeepSeekTts: true })
+  await call('voice/profile', { revision: 0, conversationEngine: 'follow' })
   let ready
   const started = new Promise(resolve => { ready = resolve })
   services.textToSpeech.synthesize = async function *(_spec, signal) {
@@ -260,7 +248,7 @@ test('other sessions cannot interrupt a pending utterance or read it back', asyn
 
 test('multi-role production checks all voices before sending and commits one timed WAV', async t => {
   const { call, calls } = await fixture(t)
-  await call('voice/profile', { revision: 0, conversationEngine: 'follow', allowDeepSeekTts: true })
+  await call('voice/profile', { revision: 0, conversationEngine: 'follow' })
   const a = { role: '甲', text: '早安。', voiceId: 'stella' }
   const b = { role: '乙', text: '你好。', voiceId: 'tide' }
   const make = lines => call('tts/synthesize', { provider: 'deepseek', lines, gapMs: 300 })
@@ -290,7 +278,7 @@ test('multi-role production checks all voices before sending and commits one tim
 test('provider diagnostic text is kept out of speech errors', async t => {
   const { services, call } = await fixture(t)
   services.textToSpeech.synthesize = async function *() { throw Object.assign(new Error('private diagnostic'), { code: 'quota-exceeded' }) }
-  await call('voice/profile', { revision: 0, conversationEngine: 'follow', allowDeepSeekTts: true })
+  await call('voice/profile', { revision: 0, conversationEngine: 'follow' })
   const response = await call('voice/say', { text: 'test', revision: 1 }, 's1', '&requestId=failed-voice')
   assert.equal(response.status, 502)
   const body = await response.json()
@@ -306,13 +294,13 @@ async function sampleFixture(t) {
   assert.equal(response.status, 201)
   const { id } = await response.json()
   const create = { action: 'create', recordingId: id, startMs: 500, endMs: 4500,
-    engine: 'v5turbo', authorized: true, language: 'zh', name: '样例', prompt: '合成样例，仅供测试。' }
+    engine: 'v5turbo', language: 'zh', name: '样例', prompt: '合成样例，仅供测试。' }
   return { ...env, id, create }
 }
 
-test('revocation cancels only the selected cloud service during active recording and speech', { timeout: 8000 }, async t => {
+test('stopping a transfer cancels only the selected recognition or speech job', { timeout: 8000 }, async t => {
   const { id, services, call } = await sampleFixture(t)
-  const prefs = { revision: 0, conversationEngine: 'follow', allowDeepSeekAsr: true, allowDeepSeekTts: true }
+  const prefs = { revision: 0, conversationEngine: 'follow' }
   assert.equal((await call('voice/profile', prefs)).status, 200)
   const waitAsr = Promise.withResolvers(), waitTts = Promise.withResolvers()
   services.speechToText.transcribe = async (input, signal) => {
@@ -334,11 +322,11 @@ test('revocation cancels only the selected cloud service during active recording
   const reader = live.body.getReader()
   assert.deepEqual(Buffer.from((await reader.read()).value), pcm)
   const tts = await waitTts.promise
-  await call('voice/profile', { revision: 1, allowDeepSeekAsr: false })
+  await call('transcribe/cancel', { id })
   assert.equal(asr.signal.aborted, true)
   assert.equal(tts.aborted, false)
   const next = assert.rejects(reader.read(), /interrupted/)
-  await call('voice/profile', { revision: 2, allowDeepSeekTts: false })
+  await call('voice/cancel', { requestId: 'abort-stream' })
   assert.equal(tts.aborted, true)
   await next
   const op = await (await call('voice/cancel', { requestId: 'abort-stream' })).json()
@@ -351,13 +339,13 @@ test('revocation cancels only the selected cloud service during active recording
   }
   assert.equal(result.task.phase, 'cancelled')
   assert.equal(result.transcript.status, 'cancelled')
-  assert.match(result.transcript.error, /撤销/)
+  assert.match(result.transcript.error, /取消/)
   assert.deepEqual(result.transcript.segments, [])
 })
 
-test('revocation cancels a pending WAV creation, and no partial file can be downloaded', { timeout: 8000 }, async t => {
+test('stopping pending WAV creation leaves no downloadable partial file', { timeout: 8000 }, async t => {
   const { services, call } = await fixture(t)
-  await call('voice/profile', { revision: 0, conversationEngine: 'follow', allowDeepSeekTts: true })
+  await call('voice/profile', { revision: 0, conversationEngine: 'follow' })
   const started = Promise.withResolvers()
   services.textToSpeech.synthesize = async function *(_spec, signal) {
     yield pcm
@@ -369,7 +357,7 @@ test('revocation cancels a pending WAV creation, and no partial file can be down
   assert.equal(response.status, 202)
   const { record } = await response.json()
   await started.promise
-  await call('voice/profile', { revision: 1, allowDeepSeekTts: false })
+  await call('tts/cancel', { id: record.id })
   let entry
   for (let n = 0; n < 80; n++) {
     entry = (await (await call('tts/history')).json()).records[0]
@@ -378,7 +366,7 @@ test('revocation cancels a pending WAV creation, and no partial file can be down
   }
   assert.equal(entry.id, record.id)
   assert.equal(entry.status, 'cancelled')
-  assert.match(entry.error, /撤销/)
+  assert.match(entry.error, /取消/)
   assert.equal((await call('tts/audio', undefined, 's1', '&id=' + record.id)).status, 404)
 })
 
@@ -414,7 +402,7 @@ test('opportunistic warmup never prepares a missing, failed, remote or running m
 test('service resolution errors do not expose remote diagnostics', async t => {
   const { services, call } = await fixture(t)
   services.speechToText.resolve = () => { throw Object.assign(new Error('private failure details'), { code: 'invalid-audio' }) }
-  await call('voice/profile', { revision: 0, inputEngine: 'deepseek', allowDeepSeekAsr: true })
+  await call('voice/profile', { revision: 0, inputEngine: 'deepseek' })
   const response = await call('voice/listen', phrase, 's1', '&requestId=failed-recognition&revision=1')
   assert.equal(response.status, 502)
   const body = await response.json()
@@ -438,10 +426,10 @@ test('recording reports measure the actual WAV and omit the underlying text', as
   assert.equal((await call('voice/analysis', undefined, 's1', '&id=../invalid')).status, 400)
 })
 
-test('V5 enrollment validates consent, source and quality and refuses external engines and ports', async t => {
+test('V5 enrollment validates source and quality and refuses external engines and ports', async t => {
   const { call, create } = await sampleFixture(t)
   for (const bad of [
-    { authorized: false }, { authorized: 'true' }, { engine: 'api', port: 9880 },
+    { engine: 'api', port: 9880 },
     { engine: undefined, port: 9880 }, { engine: 'reference' }, { port: 9880 },
     { language: 'xx' }, { startMs: 4501 }, { endMs: 6000 },
     { recordingId: '../sample.wav' }, { prompt: '' },
@@ -458,10 +446,10 @@ test('a V5 sample is independent of the source recording and verified before pla
   assert.equal(saved.status, 201)
   const { item } = await saved.json()
   const { id } = item
-  assert.equal(item.engine, 'v5turbo')
-  assert.equal(item.enabled, false)
+  assert.equal(item.enabled, true)
   for (const field of ['prompt', 'port', 'ref_audio_path']) assert.ok(!Object.hasOwn(item, field))
-  assert.equal((await call('voice/references', { id, action: 'enable', proof: 'forged' })).status, 409)
+  assert.equal((await call('voice/references', { id, action: 'disable' })).status, 200)
+  assert.equal((await call('voice/references', { id, action: 'enable' })).status, 200)
   assert.equal((await call('recordings/delete', { id: original })).status, 200)
   const sample = () => call('voice/reference-audio', undefined, 's1', '&id=' + id)
   const recovered = await sample()

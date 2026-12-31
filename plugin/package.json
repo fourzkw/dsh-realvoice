@@ -1,8 +1,9 @@
 {
   "name": "dsh-realvoice",
-  "version": "0.29.2",
+  "displayName": "RealVoice",
+  "version": "1.0.0",
   "license": "MIT",
-  "description": "Help DeepSeek Harness models analyze complex audio and match sounds to video frames. Includes speech-to-text, text-to-speech and multi-speaker voiceovers.",
+  "description": "RealVoice — a local audio workbench and MCP server for Codex, Claude Code and DeepSeek Harness. Search recordings, create subtitles and reuse voices across narration, dialogue and song covers.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fourzkw/dsh-realvoice.git",
@@ -11,6 +12,9 @@
   "homepage": "https://github.com/fourzkw/dsh-realvoice#readme",
   "bugs": "https://github.com/fourzkw/dsh-realvoice/issues",
   "type": "module",
+  "bin": {
+    "realvoice": "./mcp/cli.mjs"
+  },
   "exports": {
     ".": "./host/index.js",
     "./native": "./host/native.js",
@@ -20,8 +24,18 @@
     "./icon": "./icon.svg"
   },
   "files": [
+    "mcp/*.js",
+    "mcp/*.mjs",
+    "web/*.js",
+    "web/*.css",
+    "web/*.html",
+    "web/vendor/*",
+    "dsh/*.js",
     "host/*.js",
     "!host/rvc*.js",
+    "!host/tools.js",
+    "!host/tool-def.js",
+    "!host/task-recovery.js",
     "client/*.js",
     "tools/cuda_budget.py",
     "tools/asr/*.py",
@@ -30,6 +44,7 @@
     "skills/realvoice-setup/references/*.md",
     "skills/realvoice-setup/scripts/*.mjs",
     "tools/media/*.py",
+    "tools/studio/*.py",
     "cordis.patch.yml",
     "icon.svg",
     "locale/*.json",
@@ -51,5 +66,11 @@
         "@deepseek-ai/dsh-client-ui-chat"
       ]
     }
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
   }
 }

@@ -68,6 +68,7 @@ export function inspectWav(buffer) {
   if (!bytesPerFrame) return undefined
   return {
     ...format,
+    dataOffset: offset + 8,
     dataBytes,
     durationMs: Math.round((dataBytes / bytesPerFrame / format.sampleRate) * 1000),
   }

@@ -1,6 +1,6 @@
 # RealVoice 本机模型与推理环境
 
-在「模型管理」查看六个扩展模型的本机状态、硬件推荐和配置提示词。模型权重、Python 虚拟环境、服务器和音色都留在运行 DSH Host 的电脑上。首次使用或主动预热时才启动对应进程。仅打开列表、安装插件或复制提示词均不会下载或载入权重。
+在「模型管理」查看六个扩展模型的本机状态、硬件推荐和配置提示词。模型权重、Python 虚拟环境、服务器和音色都留在运行 RealVoice 服务 的电脑上。首次使用或主动预热时才启动对应进程。仅打开列表、安装插件或复制提示词均不会下载或载入权重。可在每个托管模型下[设置空闲释放时间或常驻](./realvoice-runtime.md#按模型设置空闲释放)。
 
 | 操作入口 | 模型 ID | 本机环境 | 额外可用内存估算 |
 | --- | --- | --- | --- |
@@ -17,12 +17,12 @@
 
 ## 运行随包脚本
 
-以下 PowerShell 示例从已安装插件的根目录或源码的 `plugin` 目录执行。准备 Node.js 22 和 [uv](https://docs.astral.sh/uv/)。在「模型管理」复制对应模型的配置提示词，可以看到 DSH 使用的配置文件位置。把下方 `$boot` 对应到该文件的父目录。示例使用独立测试目录，先验证，再按需要在目标环境中执行。
+以下 PowerShell 示例从已安装包的根目录或源码的 `plugin` 目录执行。准备 Node.js 22.13+ 和 [uv](https://docs.astral.sh/uv/)。在「模型管理」复制对应模型的配置提示词，核对 `realvoice home` 与配置文件的父目录。`models.mjs` 省略 `--bootstrap` 时也会使用当前共享资料库。需要隔离验证时用独立测试目录。已有模型时沿用原来的 `$root`。
 
 ```powershell
 $script = (Resolve-Path './skills/realvoice-setup/scripts/models.mjs').Path
 $root = Join-Path $HOME 'RealVoiceModels'
-$boot = Join-Path $HOME 'RealVoiceTest/audio-workbench'
+$boot = node ./mcp/cli.mjs home
 node $script --help
 ```
 
@@ -52,7 +52,7 @@ Windows 上如果 `uv` 无法检查 PATH 中的 Python，脚本会改用 uv 托�
 node $script indextts --root $root --bootstrap $boot --install --commit
 ```
 
-默认使用 CUDA。要手动试用 CPU，可先在下方配置指定 `device` 为 `cpu`，再按同一命令安装。CPU 的耗时和内存需求可能较高。工作台「音色库 → 添加参考音色」选择 IndexTTS 2.5，使用本人或有授权的清晰独白，核对原话和语言，试听成功后启用。原话用于音色校对，模型输入包含样本、目标语言和待合成文字。参考音色绑定引擎，不能直接使用 V5 Turbo 的授权。撤销授权会取消进行中的对应请求。Piper 和 IndexTTS 在「语音合成」制作 WAV，DSH 原生朗读和语音对话输出保留原有选项。
+默认使用 CUDA。要手动试用 CPU，可先在下方配置指定 `device` 为 `cpu`，再按同一命令安装。CPU 的耗时和内存需求可能较高。在「音色库 → 朗读音色」找到兼容的参考音色，或用有授权的清晰独白添加一次。保存后可直接用于 IndexTTS 2.5，也可先点「试听」。原话用于音色校对，模型输入包含样本、目标语言和待合成文字。同一份样本可由 V5 Turbo 和 IndexTTS 2.5 复用，可按引擎停用或恢复。停用会取消进行中的对应请求。Piper 和 IndexTTS 在「语音合成」制作 WAV，DSH 原生朗读和语音对话输出保留原有选项。
 
 ### 两款原声理解模型
 
@@ -80,17 +80,19 @@ node $script $id --root $root --bootstrap $boot --install --commit
 
 ## 登记自己的模型
 
-在「模型管理 → 添加本机服务」选择用途，填写显示名称、登记 ID、端口、服务端模型 ID。合成服务还要填写音色 ID，多个音色以逗号分隔。登记 ID 自动添加 `user-` 前缀，后缀为 1 至 48 个小写字母、数字、短横线或下划线，首字符为字母或数字。服务端模型 ID 可以包含大小写字母和路径分隔符。多个登记可共用端口。保存时不启动服务、不发送样本。请自行启动服务后，在对应功能中选择模型。
+需要与麦克风听写共用的转写服务时，选择[听写与录音转写](./asr-engine.md#自定义本机转写服务)，只需设置端口和模型名称。
+
+要登记多个服务，在「模型管理 → 添加本机服务」选择「仅录音转写」「语音合成」或「原声理解」，填写显示名称、登记 ID、端口、服务端模型 ID。合成服务还要填写音色 ID，多个音色以逗号分隔。登记 ID 自动添加 `user-` 前缀，后缀为 1 至 48 个小写字母、数字、短横线或下划线，首字符为字母或数字。服务端模型 ID 可以包含大小写字母和路径分隔符。多个登记可共用端口。保存时不启动服务、不发送样本。请自行启动服务后，在对应功能中选择模型。
 
 | 用途 | 本机 HTTP 协议 | 使用位置 |
 | --- | --- | --- |
-| 语音识别 | `/v1/audio/transcriptions` 接收 multipart WAV、模型和可选语言，返回含 `text` 的 JSON | 录音转写及会话转写工具 |
-| 语音合成 | `/v1/audio/speech` 接收文字、模型、音色和语速，返回 PCM WAV | 语音合成、音色库和会话合成工具 |
-| 原声理解 | `/v1/chat/completions` 接收 WAV `input_audio`，按提问返回结构化内容 | 先在「原声理解」选用，随后分析录音或会话片段 |
+| 仅录音转写 | `/v1/audio/transcriptions` 接收 multipart WAV、模型和可选语言，返回含 `text` 的 JSON | 工作台录音转写 |
+| 语音合成 | `/v1/audio/speech` 接收文字、模型、音色和语速，返回 PCM WAV | 语音合成、音色库 |
+| 原声理解 | `/v1/chat/completions` 接收 WAV `input_audio`，按提问返回结构化内容 | 先在「原声理解」选用，随后分析录音片段 |
 
-只连接 Host 上的 `127.0.0.1`，禁止重定向。列表的「已登记」表示配置有效，实际连通性在使用时确认。在对应行点击「编辑登记」即可修改或移除。正在使用的原声服务需先切换或关闭。移除登记会保留作品和模型文件。原有的本机听写服务、`asr-engine.json`、`tts-engine.json` 与云端授权继续生效。
+只连接 本机的 `127.0.0.1`，禁止重定向。列表的「已登记」表示配置有效，实际连通性在使用时确认。在对应行点击「编辑登记」即可修改或移除。正在使用的原声服务需先切换或关闭。移除登记会保留作品和模型文件。原有的本机听写服务、`asr-engine.json`、`tts-engine.json` 与云端授权继续生效。
 
-在 Host 上也可编辑下方文件的 `models` 区段。下面几项各自独立，请按需合入已有配置，沿用原根目录。
+也可编辑当前资料库的 `models-v1.json`。下面几项各自独立，请按需合入已有配置，沿用原根目录。
 
 ```json
 {
@@ -108,7 +110,7 @@ node $script $id --root $root --bootstrap $boot --install --commit
 - 只有服务或命令时可省略 `root`。首次安装托管模型时，安装脚本会补上指定的绝对根目录。
 - 新的 sherpa-onnx 实例可使用 `zipformer`、`qwen3-asr` 或 `piper` 作为 `runtime`，其余路径、文件名和模型结构需符合对应适配器约定。每个 ID 独立加载、复用和释放，沿用相应资源预算。参考音色和授权不会复制到新引擎。
 - 只有手写配置可指定 `runtime` 为 `command`。此时填写绝对可执行文件路径 `command` 和字符串数组 `args`。请仅使用可信桥接程序。识别遵循[转写桥协议](./asr-engine.md)，请求中的 `engine` 为登记 ID。合成遵循[合成桥协议](./tts-engine.md)，通过 `probe` 返回音色。命令随任务结束。
-- 工具可以用 `audio_workbench_models` 查看登记的模型，用 `audio_workbench_engines` 或 `audio_workbench_voices` 查询可用 ID。转写传 `engine`，合成传 `provider`。外部服务和一次性命令不提供预热与释放。
+- `realvoice_models` 返回模型列表和资源概况。`realvoice_voices` 按 `provider` 查询可用音色。已登记的本机 HTTP 服务和支持的托管实例会标记 `mcp: true`，按 `kind` 传相应的 `engine` 或 `provider` ID。命令登记项仅在工作台可选。
 - 登记不会扫描硬盘、安装新推理框架或自动适配任意权重格式。要接入其他模型架构，可以由本机服务或桥接程序提供上述协议。
 
 ## 自定义目录与检查
@@ -138,4 +140,4 @@ node $script $id --root $root --bootstrap $boot --install --commit
 1. 进入「模型管理」确认框架、推荐和就绪状态。预热、再次使用、释放后应分别看到已加载、复用和未加载。加载中与正在推理的模型会跳过释放。
 2. 用 Piper 生成一段中文 WAV，导入「录音与分析」，分别选择已准备的识别模型。应产生非空的分段结果，能回听、校对及导出。
 3. 用已授权的 IndexTTS 音色生成样音，检查非静音、语速与语言。用同一份合成样音分别测试两种原声模型，检查声音描述和相对时间范围。
-4. 会话工具 `audio_workbench_models` 可执行 `status`、`prepare` 和 `release`。检查 `choices` 中的 `fitReason` 及 `recommended`，用表中的 ID 指定模型。语音识别沿用 `engine`，语音合成沿用 `provider`。
+4. 用 `realvoice_models` 查看可用状态和资源建议。预热和释放在工作台「模型管理」操作。按需使用 `realvoice studio models` 直达该页。

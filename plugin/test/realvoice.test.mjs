@@ -8,9 +8,11 @@ import { EventEmitter, once } from 'node:events'
 import { createNativeController } from '../host/native.js'
 import { createNativeEngines } from '../host/native-engines.js'
 import { createModelWarmups, localWarmups } from '../host/model-warmup.js'
+import { createRetention } from '../host/model-retention.js'
 import { createTurboEngine } from '../host/v5turbo.js'
 import { createModelResources } from '../host/model-resources.js'
 import { createReferenceVoices } from '../host/reference-voice.js'
+import { migrateVoices } from '../mcp/migrate-voices.js'
 import { inspectWav, pcmToWav } from '../host/speech.js'
 import { recordingDir } from '../host/storage.js'
 import { createOfficialSpeech } from '../host/official-speech.js'
@@ -84,9 +86,23 @@ test('an obsolete provider-only preference file cannot choose an engine or autho
   const current = await profile.get()
   assert.deepEqual([current.revision, current.conversationEngine, current.provider, current.voiceId, current.turboVoiceId],
     [0, 'v5turbo', 'v5turbo', '', ''])
-  await assert.rejects(profile.cloudSignal('tts'), { code: 'cloud-disabled' })
-  await assert.rejects(profile.cloudSignal('asr'), { code: 'cloud-disabled' })
+  assert.equal(current.allowDeepSeekTts, undefined)
+  assert.equal(current.allowDeepSeekAsr, undefined)
   assert.equal(await fs.readFile(file, 'utf8'), invalid)
+})
+
+test('legacy blocked automatic cloud playback stays off after upgrading preferences', async t => {
+  const store = { bootstrap: await temp(t) }
+  const file = path.join(store.bootstrap, 'voice-profile.json')
+  await fs.writeFile(file, JSON.stringify({ schemaVersion: 1, revision: 2, conversationEngine: 'follow',
+    allowDeepSeekTts: false, reply: 'full', announce: true }))
+  const profile = createVoiceProfile(store, () => ({ choice: 'official', selected: 'deepseek-tts', voice: 'tide' }))
+  const after = await profile.get()
+  assert.equal(after.reply, 'off')
+  assert.equal(after.announce, false)
+  assert.equal((await profile.update({ revision: 2, reply: 'brief' })).reply, 'brief')
+  assert.equal((await profile.get()).reply, 'brief')
+  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /allowDeepSeek/)
 })
 
 test('V5 read-aloud can be followed or used independently without losing either preset', async t => {
@@ -135,7 +151,7 @@ test('following native output is explicit and changing it never writes to the co
   assert.equal(following.conversationEngine, 'follow')
   assert.equal(following.provider, 'deepseek')
   assert.equal(following.voiceId, 'tide')
-  assert.equal(following.allowDeepSeekTts, false)
+  assert.equal(following.allowDeepSeekTts, undefined)
   await change('output', 'v5turbo', 2)
   assert.equal((await profile.get()).revision, following.revision)
   assert.equal((await profile.get()).provider, 'v5turbo')
@@ -605,7 +621,7 @@ test('warm-up uses no conversation data, stopping live audio preserves the model
 })
 
 async function referenceFixture(t, engine = 'v5turbo') {
-  const root = await temp(t)
+  const root = path.join(await temp(t), 'audio-workbench')
   const recordingId = randomUUID(), folder = recordingDir(root, recordingId)
   await fs.mkdir(folder, { recursive: true })
   const pcm = Int16Array.from({ length: 80000 }, (_, i) => Math.sin(i * 0.07) * 5000)
@@ -613,23 +629,119 @@ async function referenceFixture(t, engine = 'v5turbo') {
   await fs.writeFile(path.join(folder, 'recording.json'), JSON.stringify({ id: recordingId, durationMs: 5000 }))
   const refs = createReferenceVoices({ bootstrap: root })
   t.after(() => refs.dispose())
-  const input = { recordingId, startMs: 0, endMs: 4500, engine, prompt: '示例', name: '本地', language: 'zh' }
-  await assert.rejects(refs.add(root, input), { code: 'need-consent' })
-  const { id } = await refs.add(root, { ...input, authorized: true })
-  return { root, refs, id }
+  const input = { recordingId, startMs: 0, endMs: 4500, ...(engine && { engine }), prompt: '示例', name: '本地', language: 'zh' }
+  const { id } = await refs.add(root, input)
+  return { root, refs, id, input }
 }
 
-test('reference grants and preview callbacks are restricted to the selected synthesis engine', async t => {
+test('new samples support both compatible engines immediately and respect stops after restart', async t => {
+  const { root, refs, id, input } = await referenceFixture(t, null)
+  const file = path.join(root, 'references', id, 'reference.json')
+  const original = await refs.sample(id)
+  const record = JSON.parse(await fs.readFile(file))
+  assert.equal(record.version, 2)
+  assert.ok(!('engine' in record) && !('enabled' in record))
+  assert.deepEqual(record.enabledEngines.slice().sort(), ['indextts', 'v5turbo'])
+  assert.ok(!('authorizedAt' in record))
+  const first = await refs.pinIndex(id, id)
+  first.release()
+  const calls = []
+  const render = async ({ text, speed }, voice) => {
+    calls.push({ text, speed, ...voice })
+    return Buffer.alloc(32)
+  }
+  const preview = engine => refs.preview({ id, engine }, signalForTest(), { v5turbo: render, indextts: render })
+  for (const engine of [undefined, 'configured', 'system', 'piper', '__proto__']) {
+    await assert.rejects(preview(engine), { code: 'reference-engine' })
+  }
+  const a = await preview('v5turbo')
+  const b = await preview('indextts')
+  assert.ok(!('proof' in a || 'proof' in b))
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[0], calls[1])
+  assert.equal(calls[0].speed, 1)
+  assert.notEqual(calls[0].text, input.prompt)
+  await refs.change({ id, engine: 'indextts', action: 'disable' })
+  await assert.rejects(refs.pinIndex(id, id), { code: 'reference-disabled' })
+  await refs.change({ action: 'enable', id, engine: 'indextts' })
+  const restored = createReferenceVoices({ bootstrap: root })
+  t.after(() => restored.dispose())
+  const [voice] = await restored.list()
+  assert.deepEqual(voice.enabledEngines.sort(), ['indextts', 'v5turbo'])
+  assert.equal(voice.id, id)
+  assert.ok(!('prompt' in voice) && !('digest' in voice) && !('recordingId' in voice))
+  assert.deepEqual(await restored.sample(id), original)
+  assert.deepEqual((await fs.readdir(path.dirname(file))).sort(), ['reference.json', 'sample.wav'])
+  const { turbo } = pipeEngine(t, root, restored)
+  assert.ok((await turbo.status()).voices.some(row => row.id === id))
+  const live = await restored.pinIndex(id, id)
+  assert.equal(live.voice.reference, calls[0].reference)
+  await restored.change({ id, engine: 'v5turbo', action: 'disable' })
+  assert.equal(live.signal.aborted, false)
+  assert.ok(!(await turbo.status()).voices.some(row => row.id === id))
+  live.release()
+  await assert.rejects(restored.pinTurbo(id, id), { code: 'reference-disabled' })
+  const index = await restored.pinIndex(id, id)
+  await restored.change({ id, action: 'remove' })
+  assert.equal(index.signal.aborted, true)
+  index.release()
+  await assert.rejects(restored.sample(id), { code: 'missing-reference' })
+})
+
+test('legacy references can be previewed on another engine and switched without proof', async t => {
+  const { root, refs, id } = await referenceFixture(t)
+  const file = path.join(root, 'references', id, 'reference.json')
+  const audio = await refs.sample(id)
+  const record = JSON.parse(await fs.readFile(file))
+  await fs.writeFile(file, JSON.stringify({ ...record, authorizedAt: record.createdAt }))
+  const before = await fs.readFile(file, 'utf8')
+  assert.deepEqual((await refs.list())[0].enabledEngines, ['v5turbo'])
+  const comparison = await refs.preview({ id, engine: 'indextts' }, signalForTest(), { indextts: async () => audio })
+  assert.deepEqual(comparison.audio, audio)
+  assert.equal(await fs.readFile(file, 'utf8'), before)
+  await assert.rejects(refs.pinIndex(id, id), { code: 'missing-reference' })
+  await refs.change({ id, action: 'enable', engine: 'indextts' })
+  const saved = JSON.parse(await fs.readFile(file))
+  assert.deepEqual(saved.enabledEngines, ['v5turbo', 'indextts'])
+  assert.equal(saved.version, 2)
+  assert.equal(saved.authorizedAt, JSON.parse(before).authorizedAt)
+  assert.deepEqual(await refs.sample(id), audio)
+  assert.equal((await refs.list()).length, 1)
+  const home = await temp(t)
+  assert.equal((await migrateVoices(home, { dshHome: path.dirname(root), apply: true })).migrated, 1)
+  const copy = JSON.parse(await fs.readFile(path.join(home, 'references', id, 'reference.json')))
+  assert.deepEqual(copy.enabledEngines, saved.enabledEngines)
+  assert.ok(!('recordingId' in copy))
+})
+
+test('unsupported languages and malformed engine selections cannot reach a synthesis worker', async t => {
+  const { root, refs, input } = await referenceFixture(t, null)
+  for (const [language, engine] of [['yue', 'indextts'], ['ko', 'indextts'], ['es', 'v5turbo'], ['ar', 'v5turbo']]) {
+    const { id } = await refs.add(root, { ...input, language, enabledEngines: [engine] })
+    await assert.rejects(refs.preview({ id, engine }, signalForTest(), {}), { code: 'reference-engine' })
+    await assert.rejects(refs.change({ id, engine, action: 'enable' }), { code: 'reference-engine' })
+    const file = path.join(root, 'references', id, 'reference.json')
+    const record = JSON.parse(await fs.readFile(file))
+    assert.ok(record.enabledEngines.length > 0 && !record.enabledEngines.includes(engine))
+    for (const bad of [[engine], ['configured'], ['v5turbo', 'v5turbo'], 'indextts', null]) {
+      await fs.writeFile(file, JSON.stringify({ ...record, enabledEngines: bad }))
+      await assert.rejects(refs.sample(id), { code: 'reference-changed' })
+    }
+  }
+  assert.equal((await refs.list()).length, 1)
+})
+
+test('legacy single-engine references keep engine selection until explicitly switched', async t => {
   for (const engine of ['v5turbo', 'indextts']) {
     const { refs, id } = await referenceFixture(t, engine)
     const index = engine === 'indextts'
     const allow = index ? refs.pinIndex : refs.pinTurbo
     const other = index ? refs.pinTurbo : refs.pinIndex
-    await assert.rejects(allow(id, id), { code: 'reference-disabled' })
+    const direct = await allow(id, id)
+    direct.release()
     const ok = async () => Buffer.alloc(32)
     const wrong = () => assert.fail('wrong engine called')
-    const { proof } = await refs.preview(id, signalForTest(), index ? wrong : ok, index ? ok : wrong)
-    await refs.change({ action: 'enable', id, proof })
+    await refs.preview({ id }, signalForTest(), { v5turbo: index ? wrong : ok, indextts: index ? ok : wrong })
     await assert.rejects(other(id, id), { code: 'missing-reference' })
     const grant = await allow(id, id)
     assert.equal(grant.engine, engine)
@@ -639,36 +751,32 @@ test('reference grants and preview callbacks are restricted to the selected synt
   }
 })
 
-test('revoking a V5 preview cancels pending audio and prevents reuse of the authorization', async t => {
+test('disabling a V5 voice cancels pending audio and restoration needs no audition', async t => {
   const { refs, id } = await referenceFixture(t)
   const started = Promise.withResolvers()
   const finish = Promise.withResolvers()
-  const preview = refs.preview(id, signalForTest(), async ({ signal, text }, { prompt, reference }) => {
+  const preview = refs.preview({ id }, signalForTest(), { v5turbo: async ({ signal, text }, { prompt, reference }) => {
     assert.notEqual(text, prompt)
     assert.equal(path.basename(path.dirname(reference)), id)
     started.resolve(signal)
     return finish.promise
-  })
+  } })
   const signal = await started.promise
   await refs.change({ action: 'disable', id })
   assert.equal(signal.aborted, true)
   finish.resolve(Buffer.alloc(32))
   await assert.rejects(preview, { name: 'AbortError' })
-  await assert.rejects(refs.change({ action: 'enable', id }), { code: 'preview-required' })
-  const { proof } = await refs.preview(id, signalForTest(), async () => Buffer.alloc(32))
-  await refs.change({ action: 'disable', id })
-  await assert.rejects(refs.change({ action: 'enable', id, proof }), { code: 'preview-required' })
+  await assert.rejects(refs.pinTurbo(id, id), { code: 'reference-disabled' })
+  await refs.change({ action: 'enable', id })
+  assert.equal((await refs.list())[0].enabled, true)
 })
 
-test('V5 reference requires verified audition, stays out of HTTP and stops when revoked', async t => {
+test('V5 reference works directly, stays out of HTTP and stops when disabled', async t => {
   const { root, refs, id } = await referenceFixture(t)
   const { turbo, starts } = pipeEngine(t, root, refs)
-  await assert.rejects(refs.change({ action: 'enable', id }), { code: 'preview-required' })
-  assert.equal((await turbo.status()).voices.length, 1)
-  const { proof } = await refs.preview(id, signalForTest(), turbo.preview)
-  await refs.change({ action: 'enable', id, proof })
   assert.equal((await refs.list())[0].engine, 'v5turbo')
-  await assert.rejects(refs.change({ action: 'enable', id, proof }), { code: 'preview-required' })
+  assert.equal((await turbo.status()).voices.length, 2)
+  await refs.preview({ id }, signalForTest(), { v5turbo: turbo.preview })
   const active = await turbo.status()
   assert.equal(active.voices.find(v => v.id === id).kind, 'reference')
   const written = once(starts[0].stdin, 'data')
@@ -679,6 +787,100 @@ test('V5 reference requires verified audition, stays out of HTTP and stops when 
   await stopped
   assert.equal((await turbo.status()).voices.length, 1)
   await assert.rejects(active.render({ text: 'test', voice: id, voiceVersion: id }))
+  await assert.rejects(Array.fromAsync(active.stream({ text: 'test', voice: id, voiceVersion: id })))
 })
 
 function signalForTest() { return new AbortController().signal }
+
+test('one explicit migration preserves the active voice for native streams and shared synthesis', async t => {
+  const { refs, root, id } = await referenceFixture(t)
+  const home = await temp(t)
+  const shared = createReferenceVoices({ bootstrap: home })
+  t.after(() => shared.dispose())
+  const { turbo, starts } = pipeEngine(t, home, shared)
+  const migrate = apply => migrateVoices(home, { dshHome: path.dirname(root), apply })
+  await assert.rejects(migrateVoices(path.join(root, 'subfolder'), { dshHome: path.dirname(root), apply: true }),
+    /DSH private home/)
+  await refs.change({ action: 'disable', id })
+  assert.equal((await migrate(true)).disabled, 1)
+  await refs.change({ action: 'enable', id })
+  const old = await fs.readFile(path.join(root, 'references', id, 'reference.json'))
+  assert.equal((await migrate()).eligible, 1)
+  assert.deepEqual(await shared.list(), [])
+  const request = { text: 'test', voice: id, voiceVersion: id }
+  const before = await turbo.status(refs)
+  assert.ok(!before.voices.some(v => v.id === id))
+  await assert.rejects(Array.fromAsync(before.stream(request)))
+
+  assert.deepEqual(await migrate(true), { eligible: 1, migrated: 1, conflicts: 0, disabled: 0, failed: 0 })
+  assert.deepEqual(await refs.list(), [])
+  assert.deepEqual(await fs.readFile(path.join(root, 'reference-backups', id, 'reference.json')), old)
+  const saved = JSON.parse(await fs.readFile(path.join(home, 'references', id, 'reference.json')))
+  const { recordingId, ...authorized } = JSON.parse(old)
+  assert.ok(recordingId)
+  assert.deepEqual(saved, authorized)
+  const active = await turbo.status()
+  assert.equal(active.voices.find(v => v.id === id).name, saved.name)
+  assert.ok((await Array.fromAsync(active.stream(request))).length)
+  assert.equal(inspectWav(await active.render(request)).sampleRate, 48000)
+  const written = once(starts[0].stdin, 'data')
+  const stopped = assert.rejects(active.render({ ...request, text: 'hold' }), /停用/)
+  await written
+  await shared.change({ action: 'disable', id })
+  await stopped
+  assert.equal((await migrate(true)).eligible, 0)
+  assert.ok(!(await turbo.status()).voices.some(v => v.id === id))
+  await assert.rejects(active.render(request))
+  await assert.rejects(Array.fromAsync(active.stream(request)))
+})
+
+test('migration rejects corrupted audio, preserves conflicts and can resume an interrupted copy', async t => {
+  const { refs, root, id } = await referenceFixture(t, 'indextts')
+  const home = await temp(t)
+  const migrate = () => migrateVoices(home, { dshHome: path.dirname(root), apply: true })
+  const dir = path.join(root, 'references', id)
+  const file = path.join(dir, 'sample.wav')
+  const sample = await refs.sample(id)
+  await fs.writeFile(file, 'bad')
+  assert.equal((await migrate()).failed, 1)
+  assert.deepEqual(await fs.readdir(home), [])
+  await fs.writeFile(file, sample)
+  const { recordingId, ...record } = JSON.parse(await fs.readFile(path.join(dir, 'reference.json')))
+  const target = path.join(home, 'references', id)
+  const saved = path.join(target, 'reference.json')
+  await fs.mkdir(target, { recursive: true })
+  await fs.writeFile(path.join(target, 'sample.wav'), sample)
+  await fs.writeFile(saved, JSON.stringify({ ...record, enabled: false }))
+  assert.equal((await migrate()).conflicts, 1)
+  assert.equal(JSON.parse(await fs.readFile(saved)).enabled, false)
+  assert.equal((await refs.list())[0].enabled, true)
+  await fs.writeFile(saved, JSON.stringify(record))
+  assert.equal((await migrate()).migrated, 1)
+  assert.deepEqual(await refs.list(), [])
+})
+
+test('V5 uses its own idle timeout after warmup and production, with on-demand reload and pinning', async t => {
+  const root = await temp(t)
+  const resources = createModelResources({}, () => ({ physicalMiB: 24000, commitMiB: null }))
+  resources.retention = createRetention({ bootstrap: root })
+  t.after(async () => { await resources.retention.dispose(); resources.dispose() })
+  await resources.retention.save('v5turbo', 1)
+  const { turbo, starts } = pipeEngine(t, root, null, {}, resources)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  assert.equal(starts.length, 0)
+  await turbo.prepare({ wait: true })
+  t.mock.timers.tick(60000)
+  assert.equal(turbo.state().phase, 'cold')
+  const engine = await turbo.status()
+  const request = { voice: 'demo', text: 'test' }
+  await engine.render(request)
+  t.mock.timers.tick(59999)
+  await engine.render(request)
+  t.mock.timers.tick(59999)
+  assert.equal(turbo.state().phase, 'ready')
+  assert.equal(starts.length, 2)
+  await resources.retention.save('v5turbo', 0)
+  t.mock.timers.tick(600000)
+  assert.equal(turbo.state().phase, 'ready')
+  assert.equal(turbo.release().phase, 'cold')
+})
