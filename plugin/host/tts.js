@@ -57,6 +57,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     if (!row) throw new TtsError('tts-bad-provider', '所选合成引擎不存在。')
     if (row.managed) return { ...await store.managed.synthesis(row.id), custom: true }
     const tts = { mode: row.runtime, label: row.name, model: row.model,
+      speeds: [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2],
       ...(row.runtime === 'http'
         ? { baseUrl: 'http://127.0.0.1:' + row.port, skipProbe: true, voices: row.voices.map(id => ({ id })) }
         : { command: row.command, args: row.args, voices: row.voices }) }
@@ -87,7 +88,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
   async function voices(provider = 'configured', refresh = false) {
     const engineStatus = await engineFor(provider, refresh)
     const data = await collectVoices(engineStatus)
-    return { engine: publicEngine(engineStatus), presets: data.presets, mine: data.mine }
+    return { engine: publicEngine(engineStatus), presets: data.presets, mine: data.mine, voices: data.available }
   }
 
   async function history(dataRoot, sessionId) {
@@ -140,6 +141,13 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
   async function resolveVoice(input, { live = false, preview = false } = {}) {
     const provider = input?.provider || 'configured'
     const engineStatus = await engineFor(provider)
+    if (input?.localOnly && (engineStatus.remote || provider === 'deepseek')) {
+      throw new TtsError('local-only', '原生朗读仅支持本机引擎。', 409)
+    }
+    if (provider === 'configured' && input?.expectedEndpoint !== undefined && engineStatus.remote
+      && engineStatus.endpointId !== input.expectedEndpoint) {
+      throw new TtsError('tts-changed', '远程合成服务已更改，请在「DSH 语音」中重新选择对话引擎。', 409)
+    }
     if (!engineStatus.available) {
       throw new TtsError('tts-unavailable', engineStatus.message || '文本合成引擎尚未配置。', 409)
     }
@@ -180,6 +188,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     }
     tasks.set(key, { kind: 'live', sessionId, provider: input.provider })
     try {
+      if (!preview) request.realtime = true
       const audio = await renderTemporary(engineStatus, request, store)
       signal.throwIfAborted()
       return { audio }
@@ -207,7 +216,7 @@ export function createTtsService({ store, config = {}, speech, profile, referenc
     const persona = input?.provider === 'persona'
     if (persona) {
       const chosen = await profile.get()
-      if (!chosen.provider) throw new TtsError('tts-unavailable', '无法沿用当前朗读设置，请检查朗读服务或为对话选择 V5 Turbo。', 409)
+      if (!chosen.provider) throw new TtsError('tts-unavailable', '无法沿用当前朗读设置，请检查朗读服务或单独选择对话声音。', 409)
       input = { ...input, ...chosen, speed: chosen.provider === 'deepseek' ? 1 : chosen.speed }
       if (input.lines) throw new TtsError('bad-lines', '多角色配音请显式选择合成引擎。')
     }

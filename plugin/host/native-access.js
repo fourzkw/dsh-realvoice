@@ -31,7 +31,7 @@ export function nativeAccess(core) {
     const args = JSON.parse((await bytes(body, 64 * 1024)).toString('utf8') || '{}')
     switch (pathname) {
       case '/check':
-        await engines.check(args.id)
+        await engines.check(args.id, args.kind)
         return { ok: true }
       case '/asr': return asr.catalog()
       case '/tts': return tts.catalog()

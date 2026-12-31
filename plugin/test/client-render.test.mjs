@@ -545,14 +545,17 @@ test('model links filter by purpose, mark the chosen engine and support keyboard
   assert.deepEqual(changes, ['studio', 'tts', 'all', 'studio'])
 })
 
-test('DSH cloud services show data use inline without a permission panel', async () => {
+test('DSH cloud services explain only the selected audio or text transfer inline', async () => {
   const settings = { conversationEngine: 'follow', provider: 'deepseek', inputEngine: 'sensevoice', reply: 'off' }
-  const profile = { settings, local: { available: true } }
+  const profile = { settings, local: { available: true }, cloud: { asr: { available: true } } }
   const { VoicePanel: Panel } = await loadPanel(value => value?.profile === null ? { ...value, profile } : value)
   const voice = findComponent(Panel({ sessionId: 'chat' }), 'VoicePage')[0]
-  const body = collectText(voice.type({ ...voice.props, registry })).join(' ')
-  assert.match(body, /DeepSeek 云端.*发送音频.*发送文字/)
-  assert.doesNotMatch(body, /语音发送确认|撤回音频|撤回文字/)
+  const body = () => collectText(voice.type({ ...voice.props, registry })).join(' ')
+  assert.match(body(), /朗读文字会发送到 DeepSeek 云端.*可能计费/)
+  assert.doesNotMatch(body(), /识别音频会发送|语音发送确认|撤回音频|撤回文字/)
+  Object.assign(settings, { provider: 'v5turbo', conversationEngine: 'v5turbo', inputEngine: 'deepseek' })
+  assert.match(body(), /识别音频会发送到 DeepSeek 云端.*可能计费/)
+  assert.doesNotMatch(body(), /朗读文字会发送/)
 })
 
 test('reading and dictation stay separate and only independent conversation voices have a second editor', async () => {
@@ -579,8 +582,8 @@ test('reading and dictation stay separate and only independent conversation voic
   })
   const page = findComponent(Panel({ sessionId }), 'VoicePage')[0]
   function render(voices = turbo) {
-    // Pending profile update, native status and issue, one catalog for both uses.
-    states.push(null, native, null, voices)
+    // Pending profile update, native status and issue, reading and conversation catalogs.
+    states.push(null, native, null, turbo, voices)
     const tree = page.type({ ...page.props, registry })
     const cards = findComponent(tree, 'SettingsCard')
     assert.deepEqual(cards.map(c => c.props.title), ['朗读', '听写', '语音对话'])
@@ -593,10 +596,11 @@ test('reading and dictation stay separate and only independent conversation voic
     assert.equal(controls(dictate)[0].value, native.input.choice)
     const linked = settings.conversationEngine === 'follow'
     const options = select => Array.from(select.choices, pair => [...pair])
-    assert.deepEqual(options(controls(read)[0]), [['official', '跟随 DSH'], ['v5turbo', 'GPT-SoVITS V5 Turbo']])
-    assert.deepEqual(options(controls(chat)[0]), [['follow', '沿用朗读设置'], ['v5turbo', 'GPT-SoVITS V5 Turbo']])
-    assert.deepEqual(options(controls(dictate)[0]).map(([id]) => id), ['official', 'sensevoice', 'paraformer', 'nano', 'zipformer', 'qwen3-asr', 'local-asr'])
-    assert.deepEqual(options(controls(chat).find(row => row.label === '语音识别')).map(([id]) => id), ['sensevoice', 'zipformer', 'qwen3-asr', 'deepseek'])
+    const choices = (rows, use) => rows.filter(row => row.uses.includes(use)).map(row => [row.id, row.name])
+    assert.deepEqual(options(controls(read)[0]), [['official', '跟随 DSH'], ...choices(registry.tts, 'read')])
+    assert.deepEqual(options(controls(chat)[0]), [['follow', '沿用朗读设置'], ...choices(registry.tts, 'conversation')])
+    assert.deepEqual(options(controls(dictate)[0]), [['official', '跟随 DSH'], ...choices(registry.asr, 'dictate')])
+    assert.deepEqual(options(controls(chat).find(row => row.label === '语音识别')), choices(registry.asr, 'listen'))
     assert.deepEqual(controls(chat).map(s => s.label), ['对话', ...(linked ? [] : ['对话音色', '对话语速']), '语音识别', '自动朗读回复', '忙碌时', '语音检测灵敏度', '静音多久断句', '静音多久发送'])
     const advanced = findComponent(chat, 'details').find(d => collectText(d.children[0]).includes('通话高级设置'))
     assert.ok(advanced && !advanced.props.open)
@@ -661,7 +665,217 @@ test('reading and dictation stay separate and only independent conversation voic
   assert.doesNotMatch(collectText(followDSH.chat).join(' '), /对话音色|对话语速|试听对话声音/)
   assert.equal(findComponent(followDSH.tree, 'TurboWarmup').length, 0)
   settings.provider = ''
-  assert.match(collectText(render(null).chat).join(' '), /无法沿用 DSH 朗读/)
+  assert.match(collectText(render(null).chat).join(' '), /无法沿用 DSH 朗读.*单独选择可用的合成引擎/)
+})
+
+test('Piper conversation keeps its catalog and edits separate from native V5 reading', async () => {
+  const settings = { revision: 7, conversationEngine: 'piper', provider: 'piper', voiceId: 'piper', modelId: '', speed: 1.25,
+    turboVoiceId: 'reference', turboSpeed: 0.9, inputEngine: 'zipformer', reply: 'off' }
+  const native = { output: { choice: 'v5turbo', active: true, available: true }, input: { choice: 'official' },
+    warmups: [{ id: 'tts:v5turbo', kind: 'tts', engine: 'v5turbo', name: 'V5 Turbo' }] }
+  const turbo = { provider: 'v5turbo', engine: { available: true }, voices: [{ id: 'reference', name: '参考音色' }] }
+  const piper = { provider: 'piper', engine: { available: true, speeds: [1, 1.25, 1.5] },
+    voices: [{ id: 'piper', name: '小雅' }] }
+  const states = [], patches = []
+  const { VoicePanel } = await loadPanel(initial => {
+    if (initial?.profile === null) return { ...initial, profile: { settings } }
+    return initial === null && states.length ? states.shift() : initial
+  }, false, { fetch: async (url, init) => {
+    if (url.endsWith('/voice/profile') && init.method === 'POST') patches.push(JSON.parse(init.body))
+    return Response.json({ settings })
+  } })
+  const page = findComponent(VoicePanel({ sessionId: 'chat' }), 'VoicePage')[0]
+  function render(catalog) {
+    states.push(null, native, null, turbo, catalog)
+    const tree = page.type({ ...page.props, registry })
+    const [read, , chat] = findComponent(tree, 'SettingsCard')
+    const controls = card => findComponent(card, 'VoiceSelect').map(n => n.props)
+    return { tree, read: controls(read), chat, dialogue: controls(chat) }
+  }
+  const both = render(piper)
+  assert.deepEqual(both.read.map(n => n.value), ['v5turbo', 'reference', 0.9])
+  assert.deepEqual(both.dialogue.slice(0, 3).map(n => n.value), ['piper', 'piper', 1.25])
+  assert.deepEqual(Array.from(both.dialogue[1].choices, pair => [...pair]), [['piper', '小雅']])
+  assert.deepEqual(Array.from(both.dialogue[2].choices, pair => pair[0]), [1, 1.25, 1.5])
+  assert.equal(findComponent(both.tree, 'TurboWarmup').length, 1)
+  assert.equal(findComponent(both.chat, 'TurboWarmup').length, 0)
+  assert.doesNotMatch(collectText(both.chat).join(' '), /管理参考音色/)
+  await both.dialogue[1].onChange('piper')
+  await both.dialogue[2].onChange('1.5')
+  await both.read[2].onChange('1.1')
+  await both.dialogue[0].onChange('v5turbo')
+  assert.deepEqual(patches, [
+    { revision: 7, voiceId: 'piper' }, { revision: 7, speed: 1.5 },
+    { revision: 7, turboSpeed: 1.1 }, { revision: 7, conversationEngine: 'v5turbo' },
+  ])
+  native.output = { choice: 'official', available: true }
+  const only = render(piper)
+  assert.equal(findComponent(only.tree, 'TurboWarmup').length, 0)
+  assert.doesNotMatch(collectText(only.chat).join(' '), /启动时自动预热 V5 Turbo/)
+  const unavailable = render({ provider: 'piper', engine: { available: false, message: '缺少 Piper 模型' } })
+  assert.match(collectText(unavailable.chat).join(' '), /缺少 Piper 模型/)
+  assert.ok(findComponent(unavailable.chat, 'button').find(b => b.children[0] === '试听对话声音').props.disabled)
+})
+
+test('DSH custom reading presets, independent IndexTTS and follow mode use the selected engine catalog', async () => {
+  const settings = { revision: 8, provider: 'indextts', conversationEngine: 'indextts', voiceId: 'sample', speed: 1.1,
+    inputEngine: 'user-input', readingPresets: { 'user-reader': { voiceId: 'two', speed: 1.25, modelId: 'm2' } } }
+  const native = { revision: 5, output: { choice: 'user-reader', available: true }, input: { choice: 'nano', available: true } }
+  const engines = {
+    tts: [...registry.tts, { id: 'user-reader', name: '自定义朗读', uses: ['read', 'conversation'], capabilities: { speed: true } }],
+    asr: [...registry.asr, { id: 'user-input', name: '自定义识别', uses: ['listen'], capabilities: { latency: 'high' } }],
+  }
+  const reader = { provider: 'user-reader', engine: { available: true, models: ['m1', 'm2'], speeds: [1, 1.25] },
+    voices: [{ id: 'one', name: '甲' }, { id: 'two', name: '乙' }] }
+  const index = { provider: 'indextts', engine: { available: true }, voices: [{ id: 'sample', name: '克隆音色' }] }
+  const states = [], patches = []
+  const { VoicePanel } = await loadPanel(initial => {
+    if (initial?.profile !== undefined) return { ...initial, profile: { settings } }
+    return initial === null && states.length ? states.shift() : initial
+  }, false, { fetch: async (url, init) => {
+    patches.push([url.split('/').pop(), JSON.parse(init.body)])
+    return Response.json(url.endsWith('/native') ? native : { settings })
+  } })
+  const page = findComponent(VoicePanel({ sessionId: 'chat' }), 'VoicePage')[0]
+  function render(rows = engines) {
+    states.push(null, native, null, reader, index)
+    const tree = page.type({ ...page.props, registry: rows })
+    const cards = findComponent(tree, 'SettingsCard')
+    const controls = cards.map(card => Object.fromEntries(findComponent(card, 'VoiceSelect').map(n => [n.props.label, n.props])))
+    return { cards, controls, fields: findComponent(tree, 'VoiceFields') }
+  }
+  const { cards, controls, fields } = render()
+  const [read, dictate, chat] = controls
+  const ids = select => Array.from(select.choices, ([id]) => id)
+  assert.deepEqual([read.朗读引擎.value, read.朗读音色.value, read.语速.value, read.朗读模型.value], ['user-reader', 'two', 1.25, 'm2'])
+  assert.deepEqual(ids(read.朗读音色), ['one', 'two'])
+  assert.deepEqual(ids(chat.对话音色), ['sample'])
+  for (const id of ['indextts', 'system', 'piper', 'user-reader']) assert.ok(ids(read.朗读引擎).includes(id))
+  assert.ok(!ids(read.朗读引擎).includes('deepseek'))
+  assert.ok(ids(chat.对话).includes('deepseek'))
+  assert.ok(ids(chat.语音识别).includes('user-input') && !ids(dictate.听写引擎).includes('user-input'))
+  assert.match(collectText(cards[1]).join(' '), /处理耗时较长/)
+  assert.match(collectText(cards[2]).join(' '), /支持音色克隆.*处理耗时较长.*管理参考音色.*处理耗时较长/)
+  let preview
+  const editor = fields[0].type({ ...fields[0].props, onPreview: (_, preset, source) => { preview = [source, { ...preset }] } })
+  findComponent(editor, 'button').find(item => item.children[0] === '试听声音').props.onClick()
+  assert.deepEqual(preview, ['read', { revision: 8, provider: 'user-reader', voiceId: 'two', speed: 1.25, modelId: 'm2' }])
+  await read.朗读音色.onChange('one')
+  await read.语速.onChange('1')
+  await read.朗读模型.onChange('m1')
+  await chat.语音识别.onChange('nano')
+  await chat.对话.onChange('system')
+  await dictate.听写引擎.onChange('local-asr')
+  assert.deepEqual(patches, [
+    ['profile', { revision: 8, readingPresets: { 'user-reader': { voiceId: 'one' } } }],
+    ['profile', { revision: 8, readingPresets: { 'user-reader': { speed: 1 } } }],
+    ['profile', { revision: 8, readingPresets: { 'user-reader': { modelId: 'm1' } } }],
+    ['profile', { revision: 8, inputEngine: 'nano' }], ['profile', { revision: 8, conversationEngine: 'system' }],
+    ['native', { revision: 5, channel: 'input', engine: 'local-asr' }],
+  ])
+  Object.assign(settings, { conversationEngine: 'follow', provider: 'user-reader', ...settings.readingPresets['user-reader'] })
+  const linked = render()
+  assert.equal(linked.fields.length, 1)
+  assert.match(collectText(linked.cards[2]).join(' '), /乙 · 1.25×/)
+  settings.conversationEngine = 'user-reader'
+  const removed = render(registry)
+  assert.equal(removed.fields.length, 0)
+  for (const select of [removed.controls[0].朗读引擎, removed.controls[2].对话, removed.controls[2].语音识别]) {
+    assert.deepEqual([...select.choices.at(-1)], [select.value, '当前引擎不可用，请重新选择', true])
+  }
+})
+
+test('a failed native switch can explicitly reset just the stale reading field without selecting the engine', async () => {
+  const settings = { revision: 8, conversationEngine: 'piper', provider: 'piper', inputEngine: 'zipformer',
+    turboVoiceId: 'deleted', turboSpeed: 1.5, readingPresets: { 'user-reader': { voiceId: 'old', modelId: 'old-model', speed: 1.1 } } }
+  const native = { revision: 3, output: { choice: 'system', available: true } }
+  const rows = { ...registry, tts: [...registry.tts, { id: 'user-reader', name: '自定义朗读', uses: ['read', 'conversation'] }] }
+  const hooks = [], posts = []
+  let issue, code
+  const { VoicePanel } = await loadPanel(undefined, false, {
+    react: {
+      useState(value) {
+        const initial = typeof value === 'function' ? value() : value
+        if (initial?.profile !== undefined) return [{ ...initial, profile: { settings } }, () => {}]
+        if (initial === null && hooks.length) return hooks.shift()
+        return [initial, () => {}]
+      },
+    },
+    fetch: async (url, init) => {
+      posts.push([url.split('/').pop(), JSON.parse(init.body)])
+      return url.endsWith('/native') ? Response.json({ error: code, message: '切换失败' }, { status: 409 })
+        : Response.json({ settings })
+    },
+  })
+  const page = findComponent(VoicePanel({ sessionId: 'chat' }), 'VoicePage')[0]
+  function render() {
+    hooks.push([null, () => {}], [native, () => {}], [issue, next => { issue = next }])
+    const read = findComponent(page.type({ ...page.props, registry: rows }), 'SettingsCard')[0]
+    const select = findComponent(read, 'VoiceSelect')[0].props
+    const reset = findComponent(read, 'button').find(n => n.children[0]?.startsWith?.('重置'))
+    assert.equal(select.value, 'system')
+    return { select, reset, text: collectText(read).join(' ') }
+  }
+  for (const [engine, failure, label, patch] of [
+    ['v5turbo', 'turbo-voice', '「GPT-SoVITS V5 Turbo」的朗读音色', { turboVoiceId: '' }],
+    ['user-reader', 'tts-bad-voice', '「自定义朗读」的朗读音色', { readingPresets: { 'user-reader': { voiceId: '' } } }],
+    ['user-reader', 'tts-bad-model', '「自定义朗读」的朗读模型', { readingPresets: { 'user-reader': { modelId: '' } } }],
+  ]) {
+    code = failure
+    posts.length = 0
+    await render().select.onChange(engine)
+    const { reset } = render()
+    assert.equal(reset.children[0], '重置' + label + '为默认值')
+    assert.deepEqual(posts, [['native', { channel: 'output', engine, revision: 3 }]])
+    await reset.props.onClick()
+    assert.deepEqual(posts.slice(1), [['profile', { revision: 8, ...patch }]])
+    assert.ok(render().text.includes('已重置' + label + '，请重新选择朗读引擎。'))
+    assert.equal(render().reset, undefined)
+  }
+  code = 'tts-unavailable'
+  await render().select.onChange('user-reader')
+  assert.equal(render().reset, undefined)
+  code = 'tts-bad-voice'
+  await render().select.onChange('user-reader')
+  settings.revision++
+  assert.equal(render().reset, undefined)
+})
+
+test('remote speech shows its destination and fixes unsupported speeds while DeepSeek allows playback speed', async () => {
+  const settings = { revision: 2, provider: 'configured', conversationEngine: 'configured', inputEngine: 'zipformer', speed: 1.25 }
+  const rows = { ...registry, tts: synthesisCatalog({ windows: true, custom: { name: '服务 A', remote: true, speed: false } }) }
+  const states = []
+  const { VoicePanel } = await loadPanel(initial => {
+    if (initial?.profile === null) return { ...initial, profile: { settings } }
+    return initial === null && states.length ? states.shift() : initial
+  })
+  const page = findComponent(VoicePanel({ sessionId: 'chat' }), 'VoicePage')[0]
+  function render() {
+    const engine = { available: true, speeds: [1] }
+    states.push(null, { output: { choice: 'official', available: true } }, null, null,
+      { provider: settings.provider, engine, voices: [{ id: 'default', name: '默认' }] })
+    const tree = page.type({ ...page.props, registry: rows })
+    const controls = findComponent(tree, 'VoiceSelect').map(n => n.props)
+    const field = findComponent(tree, 'VoiceFields')[0]
+    let preview
+    const editor = field.type({ ...field.props, onPreview: (_, preset) => { preview = preset } })
+    findComponent(editor, 'button').find(item => item.children[0] === '试听对话声音').props.onClick()
+    return { text: collectText(tree).join(' '), speed: controls.find(row => row.label === '对话语速'), preview,
+      reading: controls.find(row => row.label === '朗读引擎') }
+  }
+  const remote = render()
+  assert.match(remote.text, /服务 A · 远程.*固定语速.*朗读文字会发送到远程服务「服务 A」.*远程合成/)
+  assert.ok(!remote.reading.choices.some(([id]) => id === 'configured'))
+  assert.equal(remote.speed.value, 1)
+  assert.equal(remote.speed.disabled, true)
+  assert.equal(remote.preview.speed, 1)
+  Object.assign(settings, { provider: 'deepseek', conversationEngine: 'deepseek' })
+  const cloud = render()
+  assert.equal(cloud.speed.disabled, false)
+  assert.ok(cloud.speed.choices.some(([value]) => value === 1.5))
+  assert.equal(cloud.preview.speed, 1.25)
+  assert.match(cloud.text, /播放时调速.*朗读文字会发送到 DeepSeek 云端/)
+  assert.doesNotMatch(cloud.text, /发送到远程服务|固定语速/)
 })
 
 test('creation and engine management present actual engines and keep optional providers out of an empty setup', async () => {

@@ -14,6 +14,7 @@
  * unconfigured state and the panel keeps synthesis disabled.
  */
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { startModel } from './model-resources.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -27,6 +28,9 @@ const MAX_WAV_BYTES = 60 * 1024 * 1024
 const MAX_TEXT_DEFAULT = 5_000
 const MAX_MODEL_LENGTH = 160
 const DEFAULT_SPEEDS = [0.85, 1, 1.15]
+// A saved local selection must not authorize sending future replies to a
+// replacement HTTP service. Bind remote choices without storing the URL.
+const endpointId = config => config.remote ? createHash('sha256').update(config.apiBaseUrl).digest('hex') : ''
 const MAX_STDERR = 8_000
 
 const DEFAULT_HINT = '在「模型管理 → 语音合成 → 接入合成引擎」填写服务地址或本地命令。'
@@ -56,7 +60,8 @@ export function createTtsEngine({ store, config = {} }) {
     const { source, raw, normalized } = await readEngineConfig(configFile, config)
     if (!normalized) return null
     const known = cachedKey === JSON.stringify([source, raw]) ? cached : null
-    return { name: known?.label || displayName(raw, normalized), remote: !!normalized.remote }
+    return { name: known?.label || displayName(raw, normalized), remote: !!normalized.remote,
+      endpointId: endpointId(normalized), mode: normalized.mode, speed: normalized.speeds?.some(speed => speed !== 1) }
   }
 
 
@@ -105,9 +110,11 @@ export function createTtsEngine({ store, config = {} }) {
         defaultModel,
         models: mergeModels(defaultModel, models),
         remote: normalized.remote === true,
+        endpointId: endpointId(normalized),
         // Capture the engine used to validate a task, including its model and credentials.
         synthesize: request => normalized.mode === 'command'
-          ? startModel(store, 'command', request.signal, () => synthesizeWithConfig(normalized, defaultModel, request))
+          ? startModel(store, 'command', request.signal, () => synthesizeWithConfig(normalized, defaultModel, request),
+            request.realtime ? 'realtime' : 'transcription')
           : synthesizeWithConfig(normalized, defaultModel, request),
       }
     }
@@ -341,6 +348,7 @@ async function probeHttp(config) {
     const url = config.healthPath ? `${config.baseUrl}${config.healthPath}` : `${config.apiBaseUrl}/models`
     const response = await fetch(url, {
       headers: authHeaders(config),
+      redirect: config.remote ? 'follow' : 'error',
       signal: controller.signal,
     })
     if (!response.ok) {

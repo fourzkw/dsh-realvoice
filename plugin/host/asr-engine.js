@@ -31,7 +31,7 @@ import {
   sameCacheRoot,
 } from './model-dir.js'
 
-import { FUNASR_ENGINES as ASR_ENGINES, recognitionCatalog } from './engine-registry.js'
+import { FUNASR_ENGINES as ASR_ENGINES, engineFeatures, recognitionCatalog } from './engine-registry.js'
 import { localAsr } from './local-runtime.js'
 import { sherpaAsr } from './model-catalog.js'
 import { discoverModels, resolveModel } from './model-files.js'
@@ -48,6 +48,18 @@ const MAX_SEGMENT_TEXT = 4_000
 const MAX_STDOUT_LINE = 512 * 1024
 const MAX_STDERR = 8_000
 const BUNDLED_CLI = fileURLToPath(new URL('../tools/asr/funasr_cli.py', import.meta.url))
+
+// Check the final endpoints as well as the base. Configured bridge paths
+// are appended verbatim, so they must not change the origin.
+export function localAsrHttp(value) {
+  if (!value?.baseUrl) return false
+  try {
+    const base = new URL(value.baseUrl)
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname)
+      && [value.healthPath, value.transcribePath].every(suffix =>
+        !suffix || new URL(value.baseUrl + suffix).origin === base.origin)
+  } catch { return false }
+}
 
 const MODEL_DIR_ERRORS = {
   'path-too-long': '模型目录路径过长',
@@ -114,11 +126,11 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
     modelDirSource: modelDir?.source || 'missing',
   })
 
-  const externalStatus = async (force = false, signal = undefined, check = true) => {
+  const externalStatus = async (force = false, signal = undefined, check = true, localOnly = false) => {
     const loaded = await loadConfig()
     const modelDir = await loadModelDir()
-    if (!loaded.config) {
-      return decorate(baseStatus(loaded, null), loaded, modelDir)
+    if (!loaded.config || (localOnly && loaded.config.mode === 'http' && !localAsrHttp(loaded.config))) {
+      return decorate(baseStatus(loaded, loaded.config), loaded, modelDir)
     }
     const key = JSON.stringify(loaded.config)
     if (!force && cached.value && cached.key === key && Date.now() - cached.at < PROBE_TTL_MS) {
@@ -145,39 +157,37 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
     }
   }
 
-  const localHttp = value => value?.mode === 'http'
-    && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(value.baseUrl).hostname)
   const canWarmupLocally = async id => {
     if (sherpaAsr.includes(id)) return Boolean(store.managed && (await resolveModel(store, id)).available)
     if (!ASR_ENGINES.some(row => row.id === id)) return false
     const record = await localAsr(store, id)
-    return record ? !record.broken : localHttp((await loadConfig()).config)
+    return record ? !record.broken : localAsrHttp((await loadConfig()).config)
   }
   const managed = () => Promise.all(ASR_ENGINES.map(row => localAsr(store, row.id)))
   async function catalog() {
     const { config: value } = await loadConfig()
     const records = await managed()
-    const remote = value?.mode === 'http' && !localHttp(value)
+    const remote = value?.mode === 'http' && !localAsrHttp(value)
     const base = recognitionCatalog({ configured: !!value, remote }).map(row => {
       const current = records.find(item => item?.id === row.id)
-      return current ? { ...row, uses: ['dictate', 'transcribe'], configured: true, remote: false, managed: true } : row
+      return current ? { ...row, ...engineFeatures('asr', row.id), configured: true, remote: false, managed: true } : row
     })
     return base.concat(await store.registry?.catalog('asr') || [])
   }
 
   async function status(force = false, signal, options) {
     const result = await funasrStatus(force, signal, options)
-    if (!store.managed) return result
+    if (!store.managed || options?.localOnly) return result
     const extra = await discoverModels(store, sherpaAsr)
     const custom = store.registry ? await store.registry.describe(await store.registry.list('asr')) : []
     return { ...result, engines: [...result.engines, ...extra, ...custom.map(row => ({ ...row, loaded: store.managed.phase(row.id) === 'ready' }))] }
   }
 
-  async function funasrStatus(force, signal, { probe = true, selected } = {}) {
+  async function funasrStatus(force, signal, { probe = true, selected, localOnly } = {}) {
     const records = await managed()
     const check = probe && (!selected || (ASR_ENGINES.some(row => row.id === selected) && !records.some(row => row?.id === selected)))
-    if (!records.some(Boolean)) return externalStatus(force, signal, check)
-    const original = records.every(Boolean) ? baseStatus({ source: 'missing' }, null) : await externalStatus(force, signal, check)
+    if (!records.some(Boolean)) return externalStatus(force, signal, check, localOnly)
+    const original = records.every(Boolean) ? baseStatus({ source: 'missing' }, null) : await externalStatus(force, signal, check, localOnly)
     const engines = ASR_ENGINES.map((row, index) => {
       const entry = records[index]
       if (!entry) return original.engines[index]
@@ -206,7 +216,7 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
     const loaded = await loadConfig()
     if (!loaded.config) throw new AsrError('asr-unconfigured', '尚未配置 ASR 引擎', 503)
     const configValue = loaded.config
-    if (localOnly && !localHttp(configValue)) {
+    if (localOnly && !localAsrHttp(configValue)) {
       throw new AsrError('local-only', '启动预热仅支持本机常驻识别服务。', 409)
     }
     const modelDir = (await loadModelDir()).modelDir
@@ -226,7 +236,8 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
       if (row?.runtime !== 'command') throw new AsrError('bad-engine', '所选命令转写模型不可用。', 409)
       const config = normalizeConfig({ ...row, mode: 'command' }).value
       config.args = row.args
-      const result = await startModel(store, 'command', request.signal, () => transcribeCommand(config, request, store), 'transcription')
+      const result = await startModel(store, 'command', request.signal, () => transcribeCommand(config, request, store),
+        request.realtime ? 'realtime' : 'transcription')
       return normalizeResult(result, request.engine)
     }
     const entry = await managedEntry(request.engine)
@@ -243,8 +254,7 @@ export function createAsrEngine({ store, config = {}, profile } = {}) {
       )
     }
     const configValue = loaded.config
-    if (request.localOnly && configValue.mode === 'http'
-      && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(configValue.baseUrl).hostname)) {
+    if (request.localOnly && configValue.mode === 'http' && !localAsrHttp(configValue)) {
       throw new AsrError('local-only', '请配置本机识别服务。', 409)
     }
     const engine = ASR_ENGINES.some((item) => item.id === request.engine) ? request.engine : null
@@ -694,6 +704,7 @@ async function probeHttp(config, signal) {
   if (config.skipProbe) return { ok: true, engines: ASR_ENGINES.map((item) => ({ id: item.id })), message: null }
   const response = await fetchWithTimeout(config.baseUrl + config.healthPath, {
     headers: authHeaders(config),
+    redirect: localAsrHttp(config) ? 'error' : 'follow',
     signal,
     timeoutMs: PROBE_TIMEOUT_MS,
   })

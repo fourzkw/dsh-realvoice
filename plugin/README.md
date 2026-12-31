@@ -19,14 +19,26 @@
 请按 https://github.com/fourzkw/dsh-realvoice/blob/main/INSTALL.md 帮我安装或升级 RealVoice 并验证。
 ```
 
+首次配置模型时，Agent 会一次问清三件事。
+
+- **需要哪些功能**　转写、朗读配音、音色克隆、原声理解、分析检索、分离与翻唱，可多选。接入 DSH 时还可以选择实时语音对话。
+- **更看重什么**　可选「轻量、速度优先」或「效果、质量优先」。想要自然的朗读和翻唱效果，选第二档。
+- **模型放在哪里**　可以指定磁盘或目录，也可以让 Agent 推荐。
+
+DSH [实时对话](./docs/tts-engine.md#dsh-实时对话)默认用 SenseVoiceSmall 识别语音。轻量档用 Piper 朗读回复，效果档用 GPT-SoVITS V5 Turbo。两档只决定默认推荐，随时可以在「DSH 语音」中切换本机引擎。
+
+你可以直接回复「全部按推荐配置」或「暂不装模型」。Agent 会先列出方案，等你确认后才下载模型。
+
+Agent 会把选择记在 `realvoice home` 所示共享资料库的 `setup-preferences.json` 中。升级时沿用已有选择，不会自动下载或移动模型。
+
 旧录音可从「DSH 历史」逐条导入音频，字幕和会话保留在 DSH。参考音色需另行确认才会共享。[手动升级 DSH 插件](./docs/mcp.md#升级旧版-dsh-插件) · [更新已有的 MCP 连接](./docs/mcp.md#更新已有的-mcp-连接)
 
 ### 手动安装
 
-准备 Node.js 22.13+、FFmpeg 和 FFprobe。在终端安装 RealVoice 1.0.0，检查本机环境，再打开工作台。
+准备 Node.js 22.13+、FFmpeg 和 FFprobe。在终端安装 RealVoice 1.1.0，检查本机环境，再打开工作台。手动安装会跳过模型问答。
 
 ```sh
-npm install -g dsh-realvoice@1.0.0
+npm install -g dsh-realvoice@1.1.0
 realvoice home
 realvoice doctor
 realvoice studio

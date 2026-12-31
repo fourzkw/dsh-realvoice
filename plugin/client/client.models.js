@@ -195,7 +195,7 @@ window.__ModuleLoader__.load({
         return h('div', null,
           h(SettingsCard, {
             title: '模型目录',
-            description: '配置提示词会建议 AI 在自定义目录的 RealVoice 子目录准备新模型。更改位置不会移动已接入的引擎。',
+            description: '这里设置 FunASR 缓存。未指定新模型位置时，Agent 可用此目录下的 RealVoice 子目录。更改位置不会移动已接入的引擎。',
             badge: h(StatusBadge, { tone: custom ? 'ok' : 'idle' }, custom ? '自定义目录' : '默认缓存'),
           },
             h('div', { style: styles.pathBox },
@@ -302,7 +302,7 @@ window.__ModuleLoader__.load({
         const save = patch => saveProfilePatch(profile, setBusy, patch, onSaved)
         return h('div', { style: { marginTop: 8 } },
           h('div', { style: { ...styles.fieldHint, overflowWrap: 'anywhere' } },
-            '自定义本机转写服务同时用于听写和录音转写。仅连接 127.0.0.1 的 /v1/audio/transcriptions。'),
+            '自定义本机转写服务可用于听写、语音对话和录音转写。仅连接 127.0.0.1 的 /v1/audio/transcriptions。'),
           h('div', { style: voiceGrid },
             serviceField('转写服务端口', port, setPort, disabled, { inputMode: 'numeric', maxLength: 5, placeholder: '8129' }),
             serviceField('转写模型名称', model, setModel, disabled, { maxLength: 120, placeholder: 'whisper-base' })),
@@ -312,7 +312,7 @@ window.__ModuleLoader__.load({
               onClick: () => save({ localAsrPort: Number(port), localAsrModel: model.trim() }) }, '保存转写服务'),
             configured ? h('button', { type: 'button', style: styles.linkButton, disabled: busy,
               onClick: () => save({ localAsrModel: '' }) }, '清除配置') : null),
-          saved ? h('div', { role: 'status', style: styles.fieldHint }, '已保存。选择本机转写服务后，开始转写或听写时才会连接。') : null,
+          saved ? h('div', { role: 'status', style: styles.fieldHint }, '已保存。选择本机转写服务后，开始识别时才会连接。') : null,
           error ? h('div', { role: 'alert', style: styles.inlineError }, error) : null)
       }
 
@@ -423,7 +423,7 @@ window.__ModuleLoader__.load({
         return h(SettingsCard, { title: target.id ? '编辑本机服务' : '添加本机服务',
           badge: h('button', { type: 'button', style: styles.linkButton, disabled: busy, onClick: close }, '关闭') },
           h(VoiceSelect, { label: '服务用途', value: kind, disabled: busy || !!target.id, onChange: setKind,
-            choices: [['asr', '仅录音转写'], ['local-asr', '自定义转写服务'], ['tts', '语音合成'], ['understanding', '原声理解']] }),
+            choices: [['asr', '语音识别'], ['local-asr', '自定义转写服务'], ['tts', '语音合成'], ['understanding', '原声理解']] }),
           kind === 'local-asr' ? h(LocalAsrSettings, { profile, onSaved: onAsrSaved, busy, setBusy })
             : h(RegisteredService, { target, kind, onSaved, busy, setBusy }))
       }
@@ -512,6 +512,11 @@ window.__ModuleLoader__.load({
       function EngineManagement({ registry, target = {}, wide, ttsStatus, ttsBusy, onLoadTts, onSaveTts, onCheckTts,
         asrStatus, onEnginesChanged, onAsrSaved, onLoadAsr, onLoadStorage, storageProps }) {
         const [tab, setTab] = useState(target.tab || 'all')
+        // The embedded workbench stays mounted while DSH shows its voice
+        // panel. Each navigation can target another tab on this same page.
+        useEffect(() => {
+          if (target.tab) setTab(target.tab)
+        }, [target])
         const [storageOpen, showStorage] = useState(Boolean(target.storage))
         const profile = useGlobalProfile()
         const [service, setService] = useState(target.id === 'local-asr' ? { kind: 'local-asr' } : null)
@@ -670,7 +675,7 @@ window.__ModuleLoader__.load({
                 h('div', { style: { flex: '1 1 132px', minWidth: 0 } },
                   h('div', { style: { fontSize: 13, fontWeight: 500 } }, row.name,
                     extra?.recommended ? h('span', { style: { ...styles.chip, color: SUCCESS, background: SUCCESS_BG, marginLeft: 6 } }, '硬件推荐') : null),
-                  h('div', { style: styles.fieldHint }, row.uses.map(use => featureNames[use]).join(' · '),
+                  h('div', { style: styles.fieldHint }, (row.supportedUses || row.uses).map(use => featureNames[use]).join(' · '),
                     deviceLabel ? ' · ' + deviceLabel : ''),
                 ),
                 h(StatusBadge, { tone: setup || local ? available ? 'ok' : 'idle' : row.cloud || row.remote ? 'warn' : 'ok' },

@@ -130,9 +130,72 @@ test('V5 read-aloud can be followed or used independently without losing either 
   assert.equal(chat.voiceMode, 'queue')
   assert.equal(chat.submitMs, 1600)
   assert.ok(!Object.hasOwn(JSON.parse(await fs.readFile(file)), 'provider'))
-  for (const patch of [{ conversationEngine: 'system' }, { provider: 'reference' }, { provider: 'v5turbo' }, { conversationEngine: '' }]) {
+  for (const patch of [{ conversationEngine: 'sensevoice' }, { provider: 'reference' }, { provider: 'v5turbo' }, { conversationEngine: '' }]) {
     await assert.rejects(restored.update({ revision: 10, ...patch }), { code: 'invalid-voice-profile' })
   }
+})
+
+test('a new DSH conversation takes its local output from setup once and preserves manual choices', async t => {
+  const store = { bootstrap: await temp(t) }
+  const home = await temp(t)
+  const setup = (priority, features = ['conversation'], pin) => fs.writeFile(path.join(home, 'setup-preferences.json'),
+    JSON.stringify({ version: 1, priority, features, modelRoot: path.join(home, 'models'), pinnedModels: { conversation: pin } }))
+  const start = () => createVoiceProfile(store, undefined, home)
+  await setup('light', ['tts'])
+  assert.equal((await start().get()).provider, 'v5turbo')
+  await setup('light')
+  const profile = start()
+  const initial = await profile.get()
+  assert.deepEqual([initial.inputEngine, initial.provider, initial.voiceId, initial.speed], ['sensevoice', 'piper', 'piper', 1])
+  await setup('quality')
+  assert.equal((await profile.get()).provider, 'piper')
+  assert.equal((await start().get()).provider, 'v5turbo')
+  await setup('quality', ['conversation'], 'deepseek')
+  assert.equal((await start().get()).provider, 'v5turbo')
+  await setup('light', ['conversation'], 'v5turbo')
+  assert.equal((await start().get()).provider, 'v5turbo')
+  assert.deepEqual(await fs.readdir(store.bootstrap), [])
+  await profile.update({ revision: 0, conversationEngine: 'piper', speed: 1.1 })
+  assert.equal((await start().get()).provider, 'piper')
+})
+
+test('Piper conversation speed stays independent of both V5 voices across engine changes', async t => {
+  const store = { bootstrap: await temp(t) }
+  const profile = createVoiceProfile(store, () => ({ choice: 'v5turbo' }))
+  await profile.update({ revision: 0, voiceId: 'chat', speed: 0.9, turboVoiceId: 'read', turboSpeed: 1.25 })
+  const values = item => [item.provider, item.voiceId, item.speed, item.modelId]
+  assert.deepEqual(values(await profile.update({ revision: 1, conversationEngine: 'piper' })), ['piper', 'piper', 1, ''])
+  for (const patch of [{ speed: 3 }, { voiceId: 'chat' }, { modelId: 'other' }]) {
+    await assert.rejects(profile.update({ revision: 2, ...patch }), { code: 'invalid-voice-profile' })
+  }
+  await profile.update({ revision: 2, voiceId: 'piper', speed: 1.5 })
+  assert.deepEqual(values(await profile.update({ revision: 3, conversationEngine: 'follow' })), ['v5turbo', 'read', 1.25, ''])
+  assert.deepEqual(values(await profile.update({ revision: 4, conversationEngine: 'v5turbo' })), ['v5turbo', 'chat', 0.9, ''])
+  const restored = createVoiceProfile(store)
+  assert.deepEqual(values(await restored.update({ revision: 5, conversationEngine: 'piper' })), ['piper', 'piper', 1.5, ''])
+})
+
+test('custom voices retain independent reading and conversation presets across restarts and removal', async t => {
+  let available = true
+  const store = { bootstrap: await temp(t), registry: { get: (id, kind) => available && id === 'user-local' && kind === 'tts' } }
+  const profile = () => createVoiceProfile(store, () => ({ choice: 'user-local' }))
+  const values = current => [current.provider, current.voiceId, current.speed, current.modelId]
+  const pick = { conversationEngine: 'user-local', voiceId: 'chat', modelId: 'A', speed: 0.9 }
+  const readingPresets = { 'user-local': { voiceId: 'read', modelId: 'B', speed: 1.1 } }
+  const change = (revision, patch) => profile().update({ revision, ...patch })
+  assert.deepEqual(values(await change(0, { ...pick, readingPresets })), ['user-local', 'chat', 0.9, 'A'])
+  assert.deepEqual(values(await change(1, { conversationEngine: 'follow' })), ['user-local', 'read', 1.1, 'B'])
+  assert.deepEqual(values(await change(2, { readingPresets: { 'user-local': { speed: 1.5 } } })), ['user-local', 'read', 1.5, 'B'])
+  for (const readingPresets of [null, [], { deepseek: {} }, { 'user-local': { speed: -1 } },
+    { 'user-local': { voiceId: '../abc' } }, { 'user-local': { port: 99 } }]) {
+    await assert.rejects(change(3, { readingPresets }), { code: 'invalid-voice-profile' })
+  }
+  await change(3, { conversationEngine: 'indextts', voiceId: 'reference', speed: 1.1 })
+  assert.deepEqual(values(await change(4, { conversationEngine: 'user-local' })), ['user-local', 'chat', 0.9, 'A'])
+  available = false
+  assert.deepEqual(values(await profile().get()), ['user-local', 'chat', 0.9, 'A'])
+  await assert.rejects(change(5, pick), { code: 'model-unavailable' })
+  assert.equal((await change(5, { conversationEngine: 'piper' })).provider, 'piper')
 })
 
 test('following native output is explicit and changing it never writes to the conversation preset', async t => {
@@ -287,6 +350,43 @@ test('official actions switch independently, remount, restore and never commit h
   assert.equal((await next.change('output', 'official', 3)).output.selected, 'deepseek-tts')
 })
 
+test('native providers follow the live local catalog, including named models, and never cross kinds', async t => {
+  const rows = {
+    tts: [
+      { id: 'user-narrator', name: 'Narrator', uses: ['read', 'conversation', 'create'] },
+      { id: 'configured', remote: true, uses: ['create', 'read'] },
+      { id: 'user-batch', uses: ['create'] },
+    ],
+    asr: [{ id: 'user-listener', name: 'Listener', runtime: 'qwen3-asr', uses: ['dictate', 'listen', 'transcribe'] }],
+  }
+  const calls = []
+  const overrides = {
+    catalog: kind => rows[kind],
+    async check(id, kind) { assert.ok(rows[kind].some(r => r.id === id)) },
+    async *speak(text, signal, id) { calls.push(id); yield Buffer.alloc(2) },
+  }
+  const { controller, change, input, output, file } = await fixture(t, null, overrides)
+  for (const [channel, engine] of [['output', 'user-listener'], ['input', 'user-narrator'], ['output', 'configured'], ['output', 'user-batch']]) {
+    await assert.rejects(change(channel, engine, 0), { code: 'native-selection' })
+  }
+  await change('input', 'user-listener', 0)
+  await change('output', 'user-narrator', 1)
+  assert.deepEqual(input.providers.get('realvoice-user-listener').info.languages, ['auto'])
+  const voice = output.providers.get('realvoice-user-narrator')
+  assert.equal(voice.info.name, 'RealVoice · Narrator')
+  await voice.synthesize({ text: 'demo' }, new AbortController().signal).next()
+  assert.deepEqual(calls, ['user-narrator'])
+  rows.tts = []
+  assert.match((await controller.snapshot()).output.message, /已移除/)
+  await controller.dispose()
+  const restored = await fixture(t, file, overrides)
+  const state = await restored.controller.snapshot()
+  assert.equal(state.input.selected, 'realvoice-user-listener')
+  assert.equal(state.output.selected, 'realvoice-user-narrator')
+  assert.match(state.output.message, /已移除/)
+  assert.equal((await restored.change('output', 'official', 2)).output.selected, 'deepseek-tts')
+})
+
 test('re-enabling either official bundle restores its local preference and preserves automatic input on release', async t => {
   const { controller, change, input, output } = await fixture(t)
   await change('output', 'v5turbo', 0)
@@ -410,11 +510,47 @@ test('V5 read-aloud retains its local voice and speed across conversation overri
   const native = createNativeEngines({ store, profile: restored, tts })
   await native.check('v5turbo')
   await native.speak('测试', new AbortController().signal).next()
-  assert.deepEqual(calls, [{ provider: 'v5turbo', text: '测试', voiceId: 'two', speed: 1.5 }])
+  assert.deepEqual(calls, [{ provider: 'v5turbo', text: '测试', voiceId: 'two', speed: 1.5, localOnly: true }])
   await assert.rejects(restored.update({ revision: 6, provider: 'system' }), { code: 'invalid-voice-profile' })
   const changed = await restored.update({ revision: 6, turboVoiceId: 'removed' })
   assert.deepEqual([changed.voiceId, changed.speed], ['chat', 0.9])
   await assert.rejects(native.check('v5turbo'), { code: 'turbo-voice' })
+})
+
+test('native readers use independent presets and adapt WAV to mono PCM16 at 48 kHz', async () => {
+  const readingPresets = { 'user-voice': { voiceId: 'A', speed: 1.25, modelId: 'en' } }
+  const profile = { async get() { return { readingPresets, voiceId: 'chat', speed: 0.8 } } }
+  const calls = []
+  const stereo = pcmToWav(Int16Array.of(0, 0, 2000, 1000, 4000, 2000), 24000)
+  stereo.writeUInt16LE(2, 22)
+  stereo.writeUInt32LE(24000 * 4, 28)
+  stereo.writeUInt16LE(4, 32)
+  let audio = stereo
+  const tts = {
+    async voices() { return { engine: { available: true, models: ['en'] }, presets: [{ id: 'A' }] } },
+    async speak(session, request) { calls.push(request); return { audio } },
+  }
+  const native = createNativeEngines({ store: {}, profile, tts })
+  const cancel = new AbortController()
+  const speak = (engine = 'user-voice') => native.speak('Hello', cancel.signal, engine)
+  await native.check('user-voice', 'tts')
+  const pcm = Buffer.concat(await Array.fromAsync(speak()))
+  assert.deepEqual(Array.from({ length: pcm.length / 2 }, (_, i) => pcm.readInt16LE(i * 2)), [0, 750, 1500, 2250, 3000, 3000])
+  assert.deepEqual(calls[0], { provider: 'user-voice', text: 'Hello', localOnly: true, ...readingPresets['user-voice'] })
+  readingPresets['user-voice'].modelId = 'removed'
+  await assert.rejects(native.check('user-voice', 'tts'), { code: 'tts-bad-model' })
+  audio = pcmToWav(Int16Array.of(1, -2, 3, -4), 48000)
+  assert.deepEqual(Buffer.concat(await Array.fromAsync(speak('system'))), audio.subarray(44))
+  audio = audio.subarray(0, audio.length - 2)
+  await assert.rejects(speak('system').next(), { code: 'invalid-line' })
+  audio = pcmToWav(new Int16Array(22050).fill(1000), 22050)
+  const reader = speak('piper')
+  const first = await reader.next()
+  assert.equal(first.value.length, 9600)
+  assert.equal(first.value.readInt16LE(0), 1000)
+  assert.equal(calls.at(-1).speed, 1)
+  cancel.abort()
+  await assert.rejects(reader.next(), { name: 'AbortError' })
 })
 
 test('native mic checks local processing and removes its temporary WAV even on cancellation', async () => {

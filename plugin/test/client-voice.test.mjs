@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
 import { setImmediate as tick } from 'node:timers/promises'
 import { classifySpeech } from '../host/voice-call.js'
-import { parseCanonicalWav } from '../host/speech.js'
+import { parseCanonicalWav, pcmToWav } from '../host/speech.js'
 
 const client = await readFile(new URL('../client/index.js', import.meta.url), 'utf8')
 const shared = await readFile(new URL('../client/client.ui.js', import.meta.url), 'utf8')
@@ -65,7 +65,7 @@ async function mount(t, preferences = {}, custom = {}) {
       audio.push(values)
       return { duration: count / rate, getChannelData() { return values } }
     }
-    async decodeAudioData() { return { duration: 0.25 } }
+    async decodeAudioData(data) { custom.onDecode?.(data); return { duration: 0.25 } }
     createMediaStreamSource() { return { connect() {}, disconnect() {} } }
     createGain() { return { gain: {}, connect() {} } }
     createScriptProcessor() {
@@ -126,7 +126,7 @@ async function mount(t, preferences = {}, custom = {}) {
     assert.equal(target.searchParams.get('sessionId'), preview || permission ? null : 'demo')
     switch (target.pathname.split('/').pop()) {
       case 'profile': {
-        custom.onProfile?.()
+        custom.onProfile?.(settings)
         if (init.method === 'POST') {
           const patch = JSON.parse(init.body)
           assert.equal(patch.revision, settings.revision)
@@ -137,10 +137,12 @@ async function mount(t, preferences = {}, custom = {}) {
           cloud: custom.cloud || { asr: { available: true }, tts: { available: true } } })
       }
       case 'local': return Response.json(custom.local())
+      case 'check-input': return custom.checkInput?.() || Response.json({ ok: true })
       case 'prepare':
         await custom.prepare(JSON.parse(init.body))
         return Response.json({ ok: true })
-      case 'tts': return Response.json({ engine: { available: true }, voices: [{ id: 'local' }] })
+      case 'tts': return Response.json(custom.tts?.(target.searchParams.get('provider')) ||
+        { engine: { available: true }, voices: [{ id: 'local' }] })
       case 'call': {
         const value = JSON.parse(init.body)
         requests.push(value)
@@ -390,6 +392,102 @@ test('V5 preview applies the selected speed in synthesis only', async t => {
   assert.equal(f.voice.get().previewSource, '')
 })
 
+test('Piper preview and live replies play complete host WAVs at 1× without changing native reading', async t => {
+  const decoded = [], catalogs = []
+  const wav = pcmToWav(new Int16Array(4000).fill(100))
+  const f = await mount(t, { provider: 'piper', conversationEngine: 'piper', voiceId: 'piper', modelId: '', speed: 1.5,
+    inputEngine: 'zipformer', turboVoiceId: 'reference', turboSpeed: 0.9, reply: 'off' }, {
+    local: () => ({ available: false }),
+    tts(provider) {
+      catalogs.push(provider)
+      return { engine: { available: true }, voices: [{ id: 'piper' }] }
+    },
+    say: () => new Response(wav, { headers: { 'content-type': 'audio/wav' } }),
+    onDecode: data => decoded.push(Buffer.from(data)),
+  })
+  f.voice.useNativeOutput(true)
+  await f.voice.preview('试听', f.voice.get().profile.settings)
+  await tick()
+  assert.deepEqual(f.spoken[0], { preview: true, revision: 1, provider: 'piper', voiceId: 'piper', modelId: '', speed: 1.5, text: '试听' })
+  f.voice.stop()
+  await f.voice.listen()
+  assert.deepEqual(catalogs, ['piper'])
+  assert.equal(f.tracks.length, 1)
+  f.append(start, reply('对话回复。'), end('completed'))
+  await tick()
+  assert.deepEqual(f.spoken[1], { revision: 1, text: '对话回复。' })
+  assert.deepEqual(decoded, [wav, wav])
+  assert.deepEqual(f.started.map(item => item.source.playbackRate.value), [1, 1])
+  f.voice.leave()
+  f.append(start, reply('恢复原生朗读。'), end('completed'))
+  assert.equal(f.spoken.length, 2)
+})
+
+test('an unavailable Piper voice prevents microphone startup and does not fall back to V5', async t => {
+  const f = await mount(t, { provider: 'piper', conversationEngine: 'piper', turboVoiceId: 'reference' }, {
+    tts: () => ({ engine: { available: false, message: '缺少 Piper 模型' }, voices: [] }),
+  })
+  await f.voice.listen()
+  assert.match(f.voice.get().error, /缺少 Piper 模型/)
+  assert.equal(f.tracks.length, 0)
+  assert.equal(f.spoken.length, 0)
+})
+
+test('following a custom reader keeps its voice, validates its model, and stops if the native model changes', async t => {
+  let model = 'second'
+  const f = await mount(t, { provider: 'user-reader', conversationEngine: 'follow', voiceId: 'a', speed: 1.5,
+    inputEngine: 'user-asr', reply: 'off' }, {
+    local: () => ({ available: false }),
+    onProfile(settings) { settings.modelId = model },
+    tts: provider => {
+      assert.equal(provider, 'user-reader')
+      return { engine: { available: true, models: ['first', 'second'] }, voices: [{ id: 'a' }] }
+    },
+    say: () => new Response(new Uint8Array(9600), { headers: { 'content-type': 'audio/pcm', 'x-sample-rate': '48000' } }),
+  })
+  await f.voice.listen()
+  assert.equal(f.tracks.length, 1)
+  f.append(start, reply('当前朗读。'), end('completed'))
+  await tick()
+  assert.deepEqual(f.spoken, [{ revision: 1, text: '当前朗读。', expectedProvider: 'user-reader', expectedVoice: 'a' }])
+  assert.equal(f.started[0].source.playbackRate.value, 1)
+  model = 'first'
+  await f.voice.profile()
+  assert.ok(f.tracks[0].stopped && f.started[0].source.stopped)
+  model = 'missing'
+  await f.voice.listen()
+  assert.match(f.voice.get().error, /朗读模型已失效/)
+  assert.equal(f.tracks.length, 1)
+})
+
+test('reading previews preserve the model and speed independently of the selected conversation engine', async t => {
+  const f = await mount(t, { provider: 'deepseek', conversationEngine: 'deepseek', speed: 1.25 }, {
+    cloud: { tts: { available: false, reason: '请登录 DSH' } },
+  })
+  const reading = { revision: 1, provider: 'user-reader', voiceId: 'default', modelId: 'reader-2', speed: 1.5 }
+  await f.voice.preview('试听', reading, 'read')
+  await tick()
+  assert.deepEqual(f.spoken, [{ ...reading, text: '试听', preview: true, localOnly: true }])
+  assert.equal(f.started[0].source.playbackRate.value, 1)
+  f.voice.stop()
+  await f.voice.preview('云端试听', f.voice.get().profile.settings)
+  assert.match(f.voice.get().error, /请登录 DSH/)
+  assert.equal(f.spoken.length, 1)
+})
+
+test('follow mode cannot implicitly send replies to a reader reconfigured as a remote service', async t => {
+  const f = await mount(t, { provider: 'configured', conversationEngine: 'follow', reply: 'off' }, {
+    tts: () => ({ engine: { available: true, remote: true }, voices: [{ id: 'voice' }] }),
+  })
+  await f.voice.listen()
+  assert.match(f.voice.get().error, /无法沿用 DSH 朗读/)
+  assert.equal(f.tracks.length, 0)
+  assert.equal(f.spoken.length, 0)
+  await f.voice.profile({ revision: 1, conversationEngine: 'configured' })
+  await f.voice.listen()
+  assert.equal(f.tracks.length, 1)
+})
+
 test('cloud preview and manual speech do not prompt or write profile revisions', async t => {
   const prompts = [], saved = []
   const f = await mount(t, { provider: 'deepseek', voiceId: 'local', reply: 'off' }, {
@@ -410,6 +508,15 @@ test('cloud preview and manual speech do not prompt or write profile revisions',
   assert.deepEqual(prompts, [])
   assert.deepEqual(saved, [])
   assert.equal(f.spoken[1].revision, 1)
+})
+
+test('a removed local recognizer stops a call before opening the microphone', async t => {
+  const f = await mount(t, { inputEngine: 'user-removed' }, {
+    checkInput: () => Response.json({ error: 'asr-unavailable', message: '本机识别引擎已移除' }, { status: 409 }),
+  })
+  await f.voice.listen()
+  assert.match(f.voice.get().error, /识别引擎已移除/)
+  assert.equal(f.tracks.length, 0)
 })
 
 test('starting a cloud conversation uses the selected engines without a permission prompt', async t => {

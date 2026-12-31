@@ -7,13 +7,34 @@ export const referenceLanguages = new Map([
   ['indextts', ['zh', 'en', 'ja', 'es', 'ar']],
 ])
 
+// Uses follow the adapter protocol and its trust boundary. Streaming is an
+// optimization, not a prerequisite for a conversation or native read-aloud.
+export function engineFeatures(kind, runtime, { remote, cloud, speed } = {}) {
+  if (kind === 'understanding') return { uses: ['understanding'] }
+  if (kind === 'asr') {
+    const uses = remote ? ['transcribe'] : cloud ? ['listen', 'transcribe'] : ['dictate', 'listen', 'transcribe']
+    const latency = ['sensevoice', 'zipformer'].includes(runtime) ? 'low'
+      : ['nano', 'command'].includes(runtime) ? 'high' : 'unknown'
+    return { uses, capabilities: { latency } }
+  }
+  // Native providers register as host-local. Cloud voices remain selectable
+  // through the host's own provider or explicitly in the conversation.
+  const uses = remote || cloud ? ['conversation', 'create'] : ['read', 'conversation', 'create']
+  const latency = ['piper', 'system', 'v5turbo'].includes(runtime) ? 'low'
+    : ['indextts', 'command'].includes(runtime) ? 'high' : 'unknown'
+  return { uses, capabilities: {
+    streaming: runtime === 'v5turbo' || cloud === true,
+    speed: speed ?? !cloud, playbackSpeed: !!cloud, cloning: referenceLanguages.has(runtime), latency,
+  } }
+}
+
 const synthesis = [
-  { id: 'v5turbo', name: 'GPT-SoVITS V5 Turbo', uses: ['read', 'conversation', 'create'], references: true },
-  ...localSynthesis.map(id => ({ id, name: extensions[id].name, uses: ['create'], extension: true, references: referenceLanguages.has(id) })),
-  { id: 'system', name: 'Windows 系统声音', uses: ['create'] },
-  { id: 'deepseek', name: 'DeepSeek 云端', uses: ['create'], cloud: true },
-  { id: 'configured', uses: ['create'] },
-]
+  { id: 'v5turbo', name: 'GPT-SoVITS V5 Turbo', references: true },
+  ...localSynthesis.map(id => ({ id, name: extensions[id].name, extension: true, references: referenceLanguages.has(id) })),
+  { id: 'system', name: 'Windows 系统声音' },
+  { id: 'deepseek', name: 'DeepSeek 云端', cloud: true },
+  { id: 'configured' },
+].map(row => ({ ...row, ...engineFeatures('tts', row.id, row) }))
 
 export const FUNASR_ENGINES = Object.freeze([
   {
@@ -32,15 +53,15 @@ export const FUNASR_ENGINES = Object.freeze([
   },
 ])
 
-export const LOCAL_ASR = { id: 'local-asr', name: '自定义本机转写服务', uses: ['dictate', 'transcribe'] }
+export const LOCAL_ASR = { id: 'local-asr', name: '自定义本机转写服务', ...engineFeatures('asr', 'http') }
 
 const recognition = [
-  { id: 'sensevoice', name: 'SenseVoice', uses: ['dictate', 'listen', 'transcribe'] },
-  ...FUNASR_ENGINES.map(({ id, shortName }) => ({ id, name: shortName, uses: ['dictate', 'transcribe'], funasr: true })),
-  ...sherpaAsr.map(id => ({ id, name: extensions[id].name, uses: ['dictate', 'listen', 'transcribe'], extension: true })),
+  { id: 'sensevoice', name: 'SenseVoice' },
+  ...FUNASR_ENGINES.map(({ id, shortName }) => ({ id, name: shortName, funasr: true })),
+  ...sherpaAsr.map(id => ({ id, name: extensions[id].name, extension: true })),
   LOCAL_ASR,
-  { id: 'deepseek', name: 'DeepSeek 云端', uses: ['listen', 'transcribe'], cloud: true },
-]
+  { id: 'deepseek', name: 'DeepSeek 云端', cloud: true },
+].map(row => ({ ...row, ...engineFeatures('asr', row.id, row) }))
 
 export const TTS_IDS = Object.freeze(synthesis.map(row => row.id))
 export const ASR_IDS = Object.freeze(recognition.map(row => row.id))
@@ -57,7 +78,9 @@ export function nativeChoices(use) {
 export function synthesisCatalog({ custom, windows = process.platform === 'win32' }) {
   return synthesis.flatMap(row => {
     if (row.id === 'system' && !windows) return []
-    if (row.id === 'configured') return custom ? [{ ...row, name: custom.name, remote: custom.remote }] : []
+    if (row.id === 'configured') return custom ? [{ ...row, name: custom.name, remote: custom.remote,
+      ...(custom.remote && { endpointId: custom.endpointId }),
+      ...engineFeatures('tts', custom.mode, custom) }] : []
     return [row]
   })
 }
@@ -65,8 +88,6 @@ export function synthesisCatalog({ custom, windows = process.platform === 'win32
 export function recognitionCatalog({ configured, remote }) {
   return recognition.map(row => row.funasr ? {
     ...row, configured, remote,
-    // DSH dictation accepts local providers only. File transcription can
-    // still use an explicitly configured remote FunASR service.
-    uses: remote ? row.uses.filter(use => use !== 'dictate') : row.uses,
+    ...engineFeatures('asr', row.id, { remote }),
   } : row)
 }

@@ -4,18 +4,28 @@ Run one local audio service with a browser workbench and a common MCP interface 
 
 ## Install and open
 
-Give a local agent the [one-line setup prompt](../README.md#快速开始) in Chinese. The agent reads the guide on GitHub and checks for an existing installation before installing or upgrading RealVoice. For a manual upgrade, see [Upgrade an existing installation](#upgrade-an-existing-installation).
+Send the [one-line setup prompt](../README.md#快速开始) in Chinese to a local agent. When you first set up models, it asks about features, priorities and storage in one message.
 
-Use Node.js 22.13 or later with FFmpeg and FFprobe on the host path. The package identifier stays `dsh-realvoice` for existing installations. Model files stay outside the package.
+- Pick any combination of transcription, narration and dubbing, voice cloning, audio understanding, analysis and search, or stem separation and song covers. DSH users can also choose live voice conversations.
+- Choose **lightweight and fast** or **quality first**. Choose the second option for more natural narration and singing.
+- Specify a drive or folder, or ask the agent to recommend one.
+
+DSH [live conversations](./tts-engine.md#dsh-实时对话) use SenseVoiceSmall for speech recognition by default. The lightweight option uses Piper for spoken replies. The quality option uses GPT-SoVITS V5 Turbo. You can select any compatible local engine for dictation, read-aloud or live conversations. Each engine keeps its own voice and speed settings.
+
+You can also accept all recommendations or skip models for now. The agent waits for you to confirm the plan before downloading models.
+
+The agent saves your choices in `setup-preferences.json` in the library shown by `realvoice home`. Upgrades reuse them without automatically downloading or moving models. For a manual upgrade, see [Upgrade an existing installation](#upgrade-an-existing-installation).
+
+Manual installation skips the model questions. Use Node.js 22.13 or later with FFmpeg and FFprobe on the host path. The package identifier stays `dsh-realvoice` for existing installations. Model files stay outside the package.
 
 ```sh
-npm install -g dsh-realvoice@1.0.0
+npm install -g dsh-realvoice@1.1.0
 realvoice home
 realvoice doctor
 realvoice studio
 ```
 
-To connect Codex, run `realvoice setup codex --dry-run`. If registration is pending, run `realvoice setup codex`. Substitute `claude` or `dsh` for other clients. Use `all` only if you want to connect every available client. For an offline installation, use `npm install -g --offline --ignore-scripts ./dsh-realvoice-1.0.0.tgz`.
+To connect Codex, run `realvoice setup codex --dry-run`. If registration is pending, run `realvoice setup codex`. Substitute `claude` or `dsh` for other clients. Use `all` only if you want to connect every available client. For an offline installation, use `npm install -g --offline --ignore-scripts ./dsh-realvoice-1.1.0.tgz`.
 
 The local service stays running after the last client disconnects. Use `realvoice status` to find the stable loopback address and `realvoice start`, `realvoice stop` or `realvoice restart` to manage it. Open the workbench once with `realvoice studio` to authorize a browser. Leave the tab open during a service restart to reconnect without resubmitting edits. Each managed model loads on demand. Its idle timeout defaults to ten minutes. Select a different timeout or keep it loaded in the model manager.
 
@@ -23,12 +33,12 @@ Setup uses each client's CLI and leaves conflicting entries untouched. Initializ
 
 ## Upgrade an existing installation
 
-Save drafts and wait for jobs to finish. Keep your current library and back up the client configuration. If the global CLI is missing or you have an older npm installation, run `npm install -g --ignore-scripts dsh-realvoice@1.0.0`. Check `realvoice home` and `realvoice status`. Restart an idle older service with `realvoice restart`.
+Save drafts and wait for jobs to finish. Keep your current library and back up the client configuration. If the global CLI is missing or you have an older npm installation, run `npm install -g --ignore-scripts dsh-realvoice@1.1.0`. Check `realvoice home` and `realvoice status`. Restart an idle older service with `realvoice restart`.
 
 For a separately installed DSH plugin, quit the target instance before updating. Check the active dependency and its source in the original profile. For npm or tarball installs, use **one** matching command below, replacing `web` with the actual profile name. Leave disabled bundles and development links intact.
 
-- `dsh-realvoice` uses `dsh plugin --profile web add --ignore-scripts dsh-realvoice@1.0.0`.
-- `dsh-audio-workbench` keeps its original name with `dsh plugin --profile web add --ignore-scripts dsh-audio-workbench@npm:dsh-realvoice@1.0.0`.
+- `dsh-realvoice` uses `dsh plugin --profile web add --ignore-scripts dsh-realvoice@1.1.0`.
+- `dsh-audio-workbench` keeps its original name with `dsh plugin --profile web add --ignore-scripts dsh-audio-workbench@npm:dsh-realvoice@1.1.0`.
 
 Verify the active plugin with `realvoice setup dsh --profile web --dry-run`. Run `realvoice doctor`, reconnect and check `realvoice_status`. Older DSH audio and voices stay private until you choose to [import or migrate them](#deepseek-harness).
 
