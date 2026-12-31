@@ -51,7 +51,7 @@ async function fixture(t, providers = [deep, local]) {
     connection: { fetch: { register({ path, fetch }) { routes.set(path, fetch); return () => routes.delete(path) } } },
   }
   const store = { bootstrap: path.join(root, 'prefs') }
-  registerTestWorkbench(ctx, { dataRoot: store.bootstrap })
+  const core = registerTestWorkbench(ctx, { dataRoot: store.bootstrap })
   t.after(async () => {
     for (const dispose of disposers.reverse()) await dispose()
     await fs.rm(root, { force: true, recursive: true })
@@ -64,7 +64,7 @@ async function fixture(t, providers = [deep, local]) {
     }
     return routes.get(url.pathname)(new Request(url, opts))
   }
-  return { ctx, store, services, calls, call }
+  return { ctx, store, services, calls, call, core }
 }
 
 test('the shared registry is session scoped, does not probe by itself and excludes remote ASR from local dictation', async t => {
@@ -72,10 +72,14 @@ test('the shared registry is session scoped, does not probe by itself and exclud
   assert.equal((await call('voice/engines', undefined, 'missing')).status, 404)
   const registry = async () => (await call('voice/engines')).json()
   const clean = await registry()
-  assert.deepEqual(clean.tts.filter(e => e.uses.includes('read')).map(e => e.id), ['v5turbo'])
-  assert.deepEqual(clean.tts.filter(e => e.uses.includes('conversation')).map(e => e.id), ['v5turbo'])
+  const local = ['v5turbo', 'piper', 'indextts', ...(process.platform === 'win32' ? ['system'] : [])]
+  assert.deepEqual(clean.tts.filter(e => e.uses.includes('read')).map(e => e.id), local)
+  assert.deepEqual(clean.tts.filter(e => e.uses.includes('conversation')).map(e => e.id), [...local, 'deepseek'])
+  assert.equal(clean.tts.find(e => e.id === 'indextts').capabilities.cloning, true)
+  assert.equal(clean.tts.find(e => e.id === 'piper').capabilities.streaming, false)
   assert.ok(!clean.tts.some(e => ['configured', 'reference'].includes(e.id)))
-  assert.deepEqual(clean.asr.filter(e => e.uses.includes('listen')).map(e => e.id), ['sensevoice', 'zipformer', 'qwen3-asr', 'deepseek'])
+  assert.deepEqual(clean.asr.filter(e => e.uses.includes('listen')).map(e => e.id),
+    ['sensevoice', 'paraformer', 'nano', 'zipformer', 'qwen3-asr', 'local-asr', 'deepseek'])
   await fs.mkdir(store.bootstrap, { recursive: true })
   const probe = path.join(store.bootstrap, 'unexpected-probe')
   await fs.writeFile(path.join(store.bootstrap, 'tts-engine.json'), JSON.stringify({
@@ -91,6 +95,50 @@ test('the shared registry is session scoped, does not probe by itself and exclud
   assert.doesNotMatch(JSON.stringify(remote), /unexpected-probe|fixture-token|speech\.invalid|baseUrl|configFile/)
   await assert.rejects(fs.stat(probe), { code: 'ENOENT' })
   assert.deepEqual(calls, [])
+})
+
+test('a local or previous remote selection cannot send replies to a replacement service', async t => {
+  const { call, store } = await fixture(t)
+  await fs.mkdir(store.bootstrap, { recursive: true })
+  const config = baseUrl => fs.writeFile(path.join(store.bootstrap, 'tts-engine.json'), JSON.stringify({
+    mode: 'http', baseUrl, skipProbe: true, voices: [{ id: 'voice' }],
+  }))
+  const choose = revision => call('voice/profile', { revision, conversationEngine: 'configured' })
+  const speak = revision => call('voice/say', { revision, text: '对话测试。' }, 's1', '&requestId=endpoint-test')
+  await config('http://127.0.0.1:9876')
+  assert.equal((await choose(0)).status, 200)
+  await config('https://first.invalid')
+  assert.equal((await (await speak(1)).json()).error, 'tts-changed')
+  const settings = await (await choose(1)).json()
+  assert.match(settings.settings.endpointId, /^[a-f0-9]{64}$/)
+  assert.ok(!JSON.stringify(settings).includes('first.invalid'))
+  await config('https://second.invalid')
+  assert.equal((await (await speak(2)).json()).error, 'tts-changed')
+  assert.equal((await call('voice/profile', { revision: 2, endpointId: 'override' })).status, 400)
+})
+
+test('Piper speaks conversation sentences locally, honoring the session and profile without creating history', async t => {
+  const { call, calls, core } = await fixture(t)
+  const { settings } = await (await call('voice/profile', { revision: 0, conversationEngine: 'piper', speed: 1.25 })).json()
+  assert.equal(settings.provider, 'piper')
+  const say = (revision, id = 's1') => call('voice/say', { revision, text: '本机测试。', provider: 'deepseek' }, id, '&requestId=piper-test')
+  assert.equal((await say(1, 'missing')).status, 404)
+  assert.equal((await say(0)).status, 409)
+  assert.equal((await say(1)).status, 409, 'missing Piper must not invoke another engine')
+  const syntheses = []
+  core.store.managed.synthesis = async id => ({
+    mode: id, available: true, voices: [{ id: 'piper', name: '测试' }],
+    async synthesize({ text, voice, speed, outputPath }) {
+      syntheses.push({ id, text, voice, speed })
+      await fs.writeFile(outputPath, phrase)
+    },
+  })
+  const result = await say(1)
+  assert.equal(result.headers.get('content-type'), 'audio/wav')
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()), phrase)
+  assert.deepEqual(syntheses, [{ id: 'piper', text: '本机测试。', voice: 'piper', speed: 1.25 }])
+  assert.deepEqual(calls, [])
+  assert.deepEqual((await (await call('tts/history')).json()).records, [])
 })
 
 test('only known local IDs can satisfy a SenseVoice request', async t => {

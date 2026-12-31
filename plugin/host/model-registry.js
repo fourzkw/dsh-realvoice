@@ -6,9 +6,9 @@ import { resolveModel } from './model-files.js'
 import { modelConfigFile, runtimeFromConfig } from './local-runtime.js'
 import { writeJsonAtomic } from './storage.js'
 import { VoiceError } from './voice-profile.js'
+import { engineFeatures } from './engine-registry.js'
 
 const invalid = message => { throw new VoiceError('model-config', message || '请检查模型 ID、名称、用途和本机服务配置。') }
-const uses = { asr: 'transcribe', tts: 'create', understanding: 'understanding' }
 const publicFields = ['id', 'name', 'kind', 'runtime', 'port', 'model', 'voices']
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
 
@@ -18,8 +18,8 @@ function parse(id, entry, panel = false) {
   if (!customModelId(id) || !object(entry)) invalid()
   const { name, kind, runtime, port, model, voices } = entry
   if (typeof name !== 'string' || !name.trim() || name.length > 48 || /[\u0000-\u001f]/.test(name)
-      || typeof kind !== 'string' || !Object.hasOwn(uses, kind)) invalid()
-  const row = { id, name: name.trim(), kind, runtime, custom: true, configured: true, uses: [uses[kind]] }
+      || !['asr', 'tts', 'understanding'].includes(kind)) invalid()
+  const row = { id, name: name.trim(), kind, runtime, custom: true, configured: true, ...engineFeatures(kind, runtime) }
   if (runtime === 'http') {
     if (Object.keys(entry).some(key => !publicFields.includes(key)) ||
       !Number.isInteger(port) || port < 1 || port > 65535 || typeof model !== 'string' ||
@@ -81,8 +81,8 @@ export function createModelRegistry(store) {
 
   // Public metadata never carries command arguments, server addresses or paths.
   async function describe(rows) {
-    return Promise.all(rows.map(async ({ id, name, kind, uses, managed, runtime }) => {
-      const row = { id, name, kind, uses, custom: true, managed: !!managed, configured: true, runtime }
+    return Promise.all(rows.map(async ({ id, name, kind, uses, capabilities, managed, runtime }) => {
+      const row = { id, name, kind, uses, capabilities, custom: true, managed: !!managed, configured: true, runtime }
       if (!managed) return { ...row, framework: runtime === 'http' ? '本机 HTTP' : '本机命令',
         available: true, description: runtime === 'http' ? '使用时连接，服务由用户启动。' : '任务开始时运行命令。',
         ...(runtime === 'command' ? { budget: 'command' } : {}) }
@@ -92,8 +92,8 @@ export function createModelRegistry(store) {
     }))
   }
   async function catalog(kind) {
-    return (await list(kind)).map(({ id, name, uses, runtime, managed }) =>
-      ({ id, name, uses, runtime, managed: !!managed, custom: true, configured: true }))
+    return (await list(kind)).map(({ id, name, uses, capabilities, runtime, managed }) =>
+      ({ id, name, uses, capabilities, runtime, managed: !!managed, custom: true, configured: true }))
   }
 
   async function settings() {

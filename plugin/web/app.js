@@ -92,7 +92,11 @@
     // credentials, audio or editing operations cross the frame boundary.
     if (window.parent !== window) web.onNavigate = navigate => {
       function receive({ source, origin, data }) {
-        if (source !== window.parent || !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin)) return
+        if (source !== window.parent || (origin !== 'dsh-app://app' && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(origin))) return
+        if (data === 'realvoice:ping') {
+          source.postMessage('realvoice:ready', origin)
+          return
+        }
         if (data === 'realvoice:pause') {
           for (const media of document.querySelectorAll('audio')) media.pause()
         } else if (data?.type === 'realvoice:navigate' && ['studio', 'voices', 'models'].includes(data.page)) {

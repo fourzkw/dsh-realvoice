@@ -31,7 +31,7 @@ test('only a valid saved loopback configuration enables local ASR, independently
   assert.equal((await localAsrStatus(profile)).configured, false)
   for (const patch of [{ localAsrPort: '8129' }, { localAsrPort: -1 }, { localAsrPort: 65536 }, { localAsrPort: 1.2 },
     { localAsrPort: 0 }, { localAsrModel: ' ' }, { localAsrModel: 'x\nbad' }, { localAsrModel: 'x'.repeat(121) },
-    { localAsrUrl: 'https://example.invalid/' }, { inputEngine: 'local-asr' }]) {
+    { localAsrUrl: 'https://example.invalid/' }, { inputEngine: 'piper' }]) {
     await assert.rejects(profile.update({ revision: 0, ...patch }), { code: 'invalid-voice-profile' })
   }
   await profile.update({ revision: 0, localAsrPort: 9123, localAsrModel: 'org/whisper-v3:base' })

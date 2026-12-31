@@ -1,5 +1,5 @@
 import { VoiceError } from './voice-profile.js'
-import { extensionIds, managedAudio, sherpaAsr } from './model-catalog.js'
+import { extensionIds, managedAudio } from './model-catalog.js'
 import { resolveModel } from './model-files.js'
 import { TTS_IDS, referenceLanguages } from './engine-registry.js'
 import { turboConfigured } from './v5turbo.js'
@@ -34,7 +34,7 @@ async function boundedAudio(request) {
 }
 
 /** Workbench configuration and previews share the Host with live chat I/O. */
-export function registerVoiceRoutes({ ctx, onDispose, store, references, studio, route, profile, media, speech, tts, asr, models, json, readJson, sessionOf, waitForProvider }) {
+export function registerVoiceRoutes({ ctx, onDispose, store, references, studio, route, profile, media, speech, tts, asr, models, nativeEngines, json, readJson, sessionOf, waitForProvider }) {
   const control = ctx.effect && createCallControl(ctx, profile)
   const active = new Map()
   onDispose(() => {
@@ -107,7 +107,7 @@ export function registerVoiceRoutes({ ctx, onDispose, store, references, studio,
     if (!store.fixed) return json({ tts: synthesis, asr: recognition })
     // Built-in SenseVoice and DeepSeek are supplied by the DSH host only.
     const local = rows => rows.filter(item => !item.cloud && item.id !== 'sensevoice')
-      .map(row => ({ ...row, uses: row.uses.filter(use => ['create', 'transcribe'].includes(use)) }))
+      .map(row => ({ ...row, supportedUses: row.uses, uses: row.uses.filter(use => ['create', 'transcribe'].includes(use)) }))
     // Pick a starting tab without running a synthesizer. Never change a
     // selection already made by the user, even if its model is offline.
     const preferred = (await resolveModel(store, 'piper')).available ? 'piper'
@@ -129,6 +129,14 @@ export function registerVoiceRoutes({ ctx, onDispose, store, references, studio,
       v5Available: (await tts.voices('v5turbo')).engine.available })
   })
   endpoint('call', ['POST'], async ({ sessionId, request, data }) => json(await control(sessionId, data, request.signal)))
+  endpoint('check-input', ['GET'], async ({ sessionId, params }) => {
+    if (!sessionId) fail('unknown-session', '请先进入会话。', 404)
+    const revision = Number(params.get('revision'))
+    if (!params.has('revision') || !Number.isSafeInteger(revision)) fail('bad-revision', '缺少有效的声音设置版本。')
+    const current = await profile.get(revision)
+    if (!['deepseek', 'sensevoice'].includes(current.inputEngine)) await nativeEngines.check(current.inputEngine, 'asr')
+    return json({ ok: true })
+  })
   endpoint('native', ['GET', 'POST'], async ({ request, data }) => {
     const bridge = ctx.get?.('realVoiceIntegration')
     if (!bridge) fail('native-unavailable', '此版本 DSH 未提供原生语音切换服务。', 409)
@@ -163,7 +171,9 @@ export function registerVoiceRoutes({ ctx, onDispose, store, references, studio,
       fail('host-setting', '请在对应的客户端管理宿主语音设置。')
     }
     const previous = await profile.get()
-    const settings = request.method === 'POST' ? await profile.update(data) : previous
+    const endpointId = data?.conversationEngine === 'configured'
+      ? (await tts.catalog()).find(row => row.id === 'configured')?.endpointId : undefined
+    const settings = request.method === 'POST' ? await profile.update(data, { endpointId }) : previous
     if (managedAudio.includes(previous.understanding) && ['understanding', 'gemmaVariant', 'gemmaVramMiB', 'gemmaReserveMiB']
       .some(key => settings[key] !== previous[key])) (media.audioModels?.[previous.understanding] || media.localAudio).release()
     if (store.fixed) return json({
@@ -288,15 +298,23 @@ export function registerVoiceRoutes({ ctx, onDispose, store, references, studio,
       }
       const audio = await boundedAudio(request)
       const current = await profile.get(Number(revision))
-      const reader = sherpaAsr.includes(current.inputEngine) ? await asr.managedRecognizer(current.inputEngine, op.signal, true)
-        : await speech.recognition(current.inputEngine, op.signal, 'realtime')
-      if (reader.service) await waitForProvider(reader.service, reader.providerId, reader.signal, {})
-      const text = (await reader.transcribe(audio))?.text?.trim() || ''
+      const engine = current.inputEngine
+      let result
+      // Only the two official providers belong to Harness. Every other ID
+      // must resolve on the same local worker as dictation and transcription.
+      if (engine === 'sensevoice' || engine === 'deepseek') {
+        const reader = await speech.recognition(engine, op.signal, 'realtime')
+        if (reader.service) await waitForProvider(reader.service, reader.providerId, reader.signal, {})
+        result = await reader.transcribe(audio)
+      } else {
+        result = await nativeEngines.listen(engine, { audio, language: 'auto' }, op.signal)
+      }
+      const text = result?.text?.trim() || ''
       op.signal.throwIfAborted()
       const extra = current.liveSounds && text ? await liveCues(profile, current, audio, op.signal, media.audioModels?.[current.understanding] || media.localAudio) : {}
       op.signal.throwIfAborted()
       await profile.get(current.revision)
-      return json({ text, engine: reader.engine, ...extra })
+      return json({ text, engine, ...extra })
     } finally { op.finish() }
   }, 'streaming')
 
@@ -310,7 +328,7 @@ export function registerVoiceRoutes({ ctx, onDispose, store, references, studio,
       fail('voice-profile-changed', '朗读设置已更改，请重新开始语音对话。', 409)
     }
     if (data.preview !== true && !current.provider) {
-      fail('tts-unavailable', '无法沿用当前朗读设置，请检查朗读服务或为对话选择 V5 Turbo。', 409)
+      fail('tts-unavailable', '无法沿用当前朗读设置，请检查朗读服务或单独选择对话声音。', 409)
     }
     const text = typeof data.text === 'string' && data.text.trim()
     if (!text || text.length > 1600) fail('bad-text', '单次朗读需为 1 至 1600 字。')
@@ -320,6 +338,9 @@ export function registerVoiceRoutes({ ctx, onDispose, store, references, studio,
     try {
       const result = await tts.speak(sessionId, {
         text, provider: selected.provider, voiceId: selected.voiceId, modelId: selected.modelId,
+        localOnly: data.preview === true ? data.localOnly === true
+          : current.conversationEngine === 'follow' && selected.provider !== 'deepseek',
+        ...(data.preview !== true && selected.provider === 'configured' && { expectedEndpoint: current.endpointId || '' }),
         speed: selected.provider === 'deepseek' ? 1 : selected.speed,
       }, op.signal)
       op.signal.throwIfAborted()

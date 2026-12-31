@@ -2,14 +2,20 @@
 
 DSH、Codex 和 Claude Code 使用同一组工具。所有客户端都可以只装一个 npm 包。在 DSH 里启用插件还能直接打开右侧栏、转交会话附件、接管原生听写和朗读。没有 DSH 也可以独立运行。
 
-**交给 Agent 操作**　复制[一句话安装或升级](../README.md#快速开始)中的提示词。手动更新请直接看[升级旧版 DSH 插件](#升级旧版-dsh-插件)或[更新已有的 MCP 连接](#更新已有的-mcp-连接)。
+**交给 Agent 操作**　复制[一句话安装或升级](../README.md#快速开始)中的提示词。首次配置模型时，Agent 会一起询问所需功能、偏好和存放位置。偏好分「轻量、速度优先」和「效果、质量优先」两档。想要自然的朗读和翻唱效果，选第二档。
+
+DSH 可复用 SenseVoiceSmall 做听写和实时对话输入。第 1 档的朗读、配音和实时对话输出共用 Piper，音色克隆用 GPT-SoVITS V5 Turbo。第 2 档四项共用 V5 Turbo，并用 Qwen3-ASR 转写文件。共享工作台不能直接调用宿主的 SenseVoiceSmall。实时对话仅在 DSH 中提供，安装推荐不限制选择，可随时[更换对话声音](./tts-engine.md#dsh-实时对话)。
+
+也可以回复「全部按推荐配置」或「暂不装模型」。Agent 会把选择记在 `realvoice home` 所示共享资料库的 `setup-preferences.json` 中，等你确认方案后才下载模型。升级时沿用已有选择，不会自动下载或移动模型。
+
+**手动操作**　`npm install` 和 `realvoice setup` 不会询问模型偏好或下载模型。更新请看[升级旧版 DSH 插件](#升级旧版-dsh-插件)或[更新已有的 MCP 连接](#更新已有的-mcp-连接)。
 
 ## 安装一次
 
-需要 Node.js 22.13 或更高版本，处理音视频时还要在本机提供 `ffmpeg` 和 `ffprobe`。用 npm 安装 1.0.0。
+需要 Node.js 22.13 或更高版本，处理音视频时还要在本机提供 `ffmpeg` 和 `ffprobe`。用 npm 安装 1.1.0。
 
 ```sh
-npm install -g dsh-realvoice@1.0.0
+npm install -g dsh-realvoice@1.1.0
 realvoice --version
 realvoice home
 realvoice doctor
@@ -51,13 +57,13 @@ Pop-Location
 
 1. 保存草稿，等任务结束。运行 `dsh --version`，从实际启动参数确认配置名。下文以 `web` 为例，Desktop 通常用 `desktop`。确认后完全退出目标 DSH。
 2. 在 `DSH_HOME/profiles/配置名`（未设置 `DSH_HOME` 时从 `~/.dsh` 开始）备份 `package.json` 和已有的锁文件。只读核对 `dependencies` 的包来源、`dsh.profile.bundles` 中启用的名字和 `node_modules/依赖名/package.json` 的实际包名与版本。多个配置无法区分、两个包同时存在、插件已停用或来源不明时，先确认要处理哪一项。
-3. 准备 Node.js 22.13+、npm、FFmpeg 和 FFprobe。已有全局命令时先核对 `realvoice --version`、`realvoice home` 和 `realvoice status`。缺少命令或常规 npm 全局版较旧时，执行 `npm install -g --ignore-scripts dsh-realvoice@1.0.0`。保留已有专用资料库和更高版本。
-4. 根据下表更新**一个**已启用的旧包。已经指向 `dsh-realvoice@1.0.0` 就跳过。无需卸载或清空旧目录。
+3. 准备 Node.js 22.13+、npm、FFmpeg 和 FFprobe。已有全局命令时先核对 `realvoice --version`、`realvoice home` 和 `realvoice status`。缺少命令或常规 npm 全局版较旧时，执行 `npm install -g --ignore-scripts dsh-realvoice@1.1.0`。保留已有专用资料库和更高版本。
+4. 根据下表更新**一个**已启用的旧包。已经指向 `dsh-realvoice@1.1.0` 就跳过。无需卸载或清空旧目录。
 
 | 原依赖及来源 | 更新方式（把 `web` 换成原配置名） |
 | --- | --- |
-| `dsh-realvoice`，来自 npm 或本地 `.tgz` | `dsh plugin --profile web add --ignore-scripts dsh-realvoice@1.0.0` |
-| `dsh-audio-workbench`，来自 npm 或本地 `.tgz` | `dsh plugin --profile web add --ignore-scripts dsh-audio-workbench@npm:dsh-realvoice@1.0.0`。保留旧依赖名，避免同时加载两个插件。 |
+| `dsh-realvoice`，来自 npm 或本地 `.tgz` | `dsh plugin --profile web add --ignore-scripts dsh-realvoice@1.1.0` |
+| `dsh-audio-workbench`，来自 npm 或本地 `.tgz` | `dsh plugin --profile web add --ignore-scripts dsh-audio-workbench@npm:dsh-realvoice@1.1.0`。保留旧依赖名，避免同时加载两个插件。 |
 | `link:` 或本地目录 | 先核对真实目标。若指向本次更新的全局安装，直接复查版本。指向开发目录时保留链接和源码，按原项目的方式更新。不要在链接上执行上面两条命令。 |
 
 运行 `realvoice setup dsh --profile web --dry-run` 复核，预期为「配置已就绪」。再用 `realvoice status` 检查共享服务，只有旧服务仍在运行且空闲时才执行 `realvoice restart`。运行 `realvoice doctor`，用原配置启动 DSH 并[验证连接](#自检)。
@@ -66,7 +72,7 @@ Pop-Location
 
 ## 更新已有的 MCP 连接
 
-使用 Codex、Claude Code 或独立工作台的开发版用户，先保存草稿，记下原来的 `realvoice home` 和客户端配置中的 `REALVOICE_HOME`。运行 `realvoice status`，等任务结束。若原来通过 npm 全局安装，沿用原安装位置运行 `npm install -g --ignore-scripts dsh-realvoice@1.0.0`，用 `realvoice --version` 和 `realvoice home` 核对版本与目录。
+使用 Codex、Claude Code 或独立工作台的开发版用户，先保存草稿，记下原来的 `realvoice home` 和客户端配置中的 `REALVOICE_HOME`。运行 `realvoice status`，等任务结束。若原来通过 npm 全局安装，沿用原安装位置运行 `npm install -g --ignore-scripts dsh-realvoice@1.1.0`，用 `realvoice --version` 和 `realvoice home` 核对版本与目录。
 
 旧服务仍在运行且空闲时执行 `realvoice restart`，再运行 `realvoice doctor`。按[接入客户端](#接入客户端)预览原有注册。若提示冲突，先比对 Node 路径、`mcp/cli.mjs` 路径及资料库，保留原配置，确认差异后再修正。重连客户端并[验证连接](#自检)。旧会话能查状态也可能无法写入。
 
@@ -98,6 +104,7 @@ DSH 朗读和各端配音共用 RealVoice 的本机音色库。在工作台[录�
 - 手动打开用 `realvoice studio`。可附加 `recordings`、`tts`、`studio`、`voices`、`singing`、`models` 或 `settings` 直达页面。
 - Agent 调用 `realvoice_open_workbench`，选择 `page` 或提供 `recordingId`、`projectId` 之一。插件托管的 DSH 会话显示侧栏按钮，点击时才申请链接。支持内嵌浏览器的其他客户端把返回的 `url` 交给本机浏览器。不支持内嵌网页的终端可直接执行相应的 `realvoice studio` 命令。
 - 服务首次使用或执行 `realvoice start` 时启动，在当前用户的后台运行。关闭 Agent 或工作台后仍保留进程。没有设置系统登录自启动。运行 `realvoice status` 查看运行状态、版本、任务状态和固定地址，状态查询不会唤起已停止的服务。无任务时可用 `realvoice stop` 停止，或用 `realvoice restart` 重启。后续业务请求可再次启动服务。
+- 如果 DSH 侧栏只有顶部标签或一直提示连接，请核对插件和本机服务是否已同步到 1.1.0 或更高版本。保存工作、等任务结束后运行 `realvoice restart`，重开 DSH 并点击右上角的 ↻。也可以运行 `realvoice studio` 在浏览器中打开同一资料库。
 - 工作台仅监听 `127.0.0.1`。首次优先使用 17863 端口，如已占用则分配另一个可用端口并保存。以后同一资料库使用同一地址。如果固定端口被占用，服务会提示冲突，其他音频功能仍可用。资料库的 `.workbench.json` 含私密配置，请勿分享。
 - 首次授权可从会话打开工作台或运行 `realvoice studio`。`studio --print-url` 供本机集成使用，输出的一次性授权链接有效 90 秒，切勿写入聊天、日志或配置。授权成功后地址栏只留固定地址，可收藏。请仅在可信浏览器授权。
 - 独立浏览器在本站存储续期凭据，嵌入页只在标签页会话中保留。会话空闲 30 分钟过期，浏览器可自动续期。续期凭据有效期为 30 天，续期成功后重新计算。清除站点数据或授权失效后请重新从客户端打开。
@@ -126,13 +133,13 @@ DSH 朗读和各端配音共用 RealVoice 的本机音色库。在工作台[录�
 ### 从录音到字幕
 
 1. 在页面导入，或调用 `status` 获取 `workspace`，仅把用户指定的文件复制到该目录。调用 `import` 传 `{"name":"sample.wav"}`。文件名应为普通文件，不支持路径、链接或 DSH 附件 ID。
-2. 用 `assetId` 调用 `transcribe` 可快速识别最多 60 秒。要持续校对，传 `save: true`，或直接传已有的 `recordingId` 提交整段转写。默认引擎为 Zipformer。
+2. 用 `assetId` 调用 `transcribe` 可快速识别最多 60 秒。要持续校对，传 `save: true`，或直接传已有的 `recordingId` 提交整段转写。省略引擎时使用 Zipformer，用 Qwen3-ASR 时传 `engine: "qwen3-asr"`。
 3. 对整段转写调用 `task`，传 `kind: "transcribe"` 和录音 ID。取消时还要提供原任务的 `requestId`。完成后调用 `transcript` 读取段落和 `revision`。按需用 `action: "correct"`、`segmentId`、`expectedRevision` 和 `text` 校对。修订冲突时先重新读取，保留原文。
 4. `open_workbench` 传 `recordingId` 可回听。用 `export` 传录音 ID 和 `format: "srt"`、`"txt"`、`"md"` 或 `"wav"`。已有文件不会被覆盖。
 
 ### 从台词到歌曲工程
 
-- `synthesize` 默认使用 Piper。传 `text` 或 `lines`，每行包含 `role`、`voiceId` 和 `text`。总计最多 1200 字。用 `background: true` 提交后台任务，传 `kind: "synthesis"` 和配音 ID 查询。
+- `synthesize` 默认使用 Piper。用 GPT-SoVITS V5 Turbo 时，查询音色和合成都传 `provider: "v5turbo"`，合成还要指定音色。传 `text` 或 `lines`，每行包含 `role`、`voiceId` 和 `text`。总计最多 1200 字。用 `background: true` 提交后台任务，传 `kind: "synthesis"` 和配音 ID 查询。
 - `realvoice_voices` 按 `profileId` 关联 `speaking` 和 `singing`。合成使用朗读条目的 `id`。翻唱可把 `profileId` 传给 `voiceId`，优先使用歌唱样本，没有时复用朗读样本。也可传具体版本的 `id`。首次按档案制作时绑定样本与引擎，重试沿用工程保存的版本。
 - 试听可选，可直接制作整曲。用 `separate` 提交分轨，用 `cover` 提交 `mode: "preview"` 或 `"full"`。新任务传 `sourceId` 和制作参数。续做已保存的工程传 `projectId` 和最新 `revision`，沿用已存设置。
 - 用 `task` 传 `kind: "studio"` 和任务 ID 查询。用 `export` 传 `taskId` 导出分轨 ZIP，或传输出的 `assetId` 导出 WAV、混音 MP3。详见[歌曲翻唱](./studio.md)。

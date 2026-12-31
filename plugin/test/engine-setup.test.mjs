@@ -29,6 +29,8 @@ test('setup prompts target just the selected model, current profile and bundled 
     assert.ok(text.includes(legacy ? 'realvoice.json' : 'models-v1.json'))
     assert.ok(text.includes(legacy ? 'SKILL.md' : 'model-runtimes.md'))
     assert.ok(text.includes(legacy ? 'check.mjs' : 'models.mjs'))
+    assert.match(text, /setup-preferences\.json.*modelRoot/)
+    assert.ok(text.includes(path.join(path.basename(store.bootstrap), 'RealVoice')))
     assert.ok(!text.includes('never-copy-me'))
     assert.ok(!text.includes(id === 'v5turbo' ? 'FunASR' : 'V5 Turbo'))
   }

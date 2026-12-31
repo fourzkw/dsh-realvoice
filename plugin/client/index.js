@@ -380,7 +380,8 @@ window.__ModuleLoader__.load({
                 signal.throwIfAborted()
                 continue
               }
-              const { text, settings, preview } = run.queue.shift()
+              const { text, settings, previewSource } = run.queue.shift()
+              const preview = Boolean(previewSource)
               if (cancellation) {
                 await cancellation
                 signal.throwIfAborted()
@@ -388,15 +389,16 @@ window.__ModuleLoader__.load({
               }
               run.pending = requestKey()
               const { revision, provider, voiceId, modelId, speed } = settings
-              const data = preview ? { revision, provider, voiceId, modelId, speed, text, preview: true }
+              const data = preview ? { revision, provider, voiceId, modelId, speed, text, preview: true,
+                ...(previewSource === 'read' && { localOnly: true }) }
                 : settings.conversationEngine === 'follow' ? { revision, text, expectedProvider: provider, expectedVoice: voiceId } : { revision, text }
               run.preview = preview
               const owner = preview ? null : sessionId
               const url = voicePath('say', owner, { requestId: run.pending })
               const response = await fetchAudio(url, { ...jsonPost(data, signal), credentials: 'same-origin', cache: 'no-store' })
               signal.throwIfAborted()
-              // V5 already applied the speed during synthesis. The cloud stream is always at 1×.
-              await readSpeechResponse(response, audio, (buffer, rate = provider === 'v5turbo' ? 1 : settings.speed) => {
+              // The Host applies speed during synthesis, except for DeepSeek PCM.
+              await readSpeechResponse(response, audio, (buffer, rate = provider === 'deepseek' ? speed : 1) => {
                 const source = audio.createBufferSource()
                 source.buffer = buffer
                 source.playbackRate.value = rate
@@ -430,7 +432,7 @@ window.__ModuleLoader__.load({
             job = { abort: new AbortController(), until: 0, queue: [], sources: new Set(), paused: false }
             update({ speaking: true, buffering: true, previewSource, messageId, paused: false, error: '' })
           }
-          job.queue.push({ text, settings, preview: Boolean(previewSource) })
+          job.queue.push({ text, settings, previewSource })
           void process(job)
         }
         function pause() {
@@ -732,7 +734,7 @@ window.__ModuleLoader__.load({
         }
         function changedOutput(before, after) {
           return before.conversationEngine === 'follow'
-            && (after.conversationEngine !== 'follow' || before.provider !== after.provider || before.voiceId !== after.voiceId)
+            && ['conversationEngine', 'provider', 'voiceId', 'modelId', 'speed'].some(key => before[key] !== after[key])
         }
         function profile(patch, owner = id) {
           // Opening settings during microphone startup shares the same selection.
@@ -750,8 +752,8 @@ window.__ModuleLoader__.load({
           pendingProfile = pending
           return pending
         }
-        function checkOutput({ settings, cloud }) {
-          if (settings.provider === 'deepseek' && !cloud?.tts?.available) {
+        function checkOutput({ settings, cloud }, provider = settings.provider) {
+          if (provider === 'deepseek' && !cloud?.tts?.available) {
             throw new Error(cloud?.tts?.reason || '云端合成暂不可用。')
           }
         }
@@ -958,17 +960,26 @@ window.__ModuleLoader__.load({
             checkOutput(data)
             if (settings.inputEngine === 'deepseek') {
               if (!data.cloud.asr.available) throw new Error(data.cloud.asr.reason || '云端识别暂不可用。')
-            } else if (!data.local.available) throw new Error('请先在「语音交互」准备本地识别服务。')
+            } else if (settings.inputEngine === 'sensevoice' && !data.local.available) {
+              throw new Error('请先在「DSH 语音」准备 SenseVoice 或选择其他识别引擎。')
+            }
             const signal = run.abort.signal
             if (!settings.provider) throw new Error(followUnavailable)
+            if (!['sensevoice', 'deepseek'].includes(settings.inputEngine)) {
+              await request(voicePath('check-input', id, { revision: settings.revision }), { signal })
+              signal.throwIfAborted()
+            }
             const catalog = await request(sessionPath('/tts', id, { provider: settings.provider }), { signal })
             signal.throwIfAborted()
-            if (!catalog.engine?.available) throw new Error(catalog.engine?.message || '请在「语音交互」选择可用的朗读引擎。')
+            if (settings.conversationEngine === 'follow' && settings.provider !== 'deepseek' && catalog.engine?.remote) {
+              throw new Error(followUnavailable)
+            }
+            if (!catalog.engine?.available) throw new Error(catalog.engine?.message || '请在「DSH 语音」选择可用的对话朗读引擎。')
             if (!catalog.voices?.length || (settings.voiceId && !catalog.voices.some(v => v.id === settings.voiceId))) {
-              throw new Error('没有选中可用的声音，请前往「语音交互」重新选择。')
+              throw new Error('没有选中可用的声音，请前往「DSH 语音」重新选择。')
             }
             if (settings.modelId && !catalog.engine.models?.includes(settings.modelId)) {
-              throw new Error('朗读模型已失效，请前往「语音交互」重新选择。')
+              throw new Error('朗读模型已失效，请前往「DSH 语音」重新选择。')
             }
             if (needsLocalModel(data)) {
               closeMic()
@@ -1103,7 +1114,7 @@ window.__ModuleLoader__.load({
                 const selected = state.profile ?? await profile(null, null)
                 if (!selected || selected.settings.revision !== settings.revision || ticket !== manual) return
                 if (document.hidden) return
-                checkOutput(selected)
+                checkOutput(selected, settings.provider)
               }
               speaker.say(text, settings, source)
             } catch (err) { if (ticket === manual) error(err) }

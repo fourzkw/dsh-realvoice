@@ -5,27 +5,29 @@ import path from 'node:path'
 import { readJsonFile, writeJsonAtomic } from './storage.js'
 import { VoiceError } from './voice-profile.js'
 import { observeSpeech } from './speech-observer.js'
-import { extensions } from './model-catalog.js'
+import { customModelId, extensions } from './model-catalog.js'
 import { nativeChoices } from './engine-registry.js'
+import { nativeSampleRate } from './native-engines.js'
 
 const channels = {
   input: { kind: 'asr', service: 'speechToText', id: 'speech-to-text', name: '@deepseek-ai/dsh-experimental-speech-to-text',
-    choices: nativeChoices('dictate') },
+    use: 'dictate', choices: nativeChoices('dictate') },
   output: { kind: 'tts', service: 'textToSpeech', id: 'text-to-speech', name: '@deepseek-ai/dsh-text-to-speech',
-    choices: nativeChoices('read') },
+    use: 'read', choices: nativeChoices('read') },
 }
 const idOf = engine => 'realvoice-' + engine
 const keys = Object.keys(channels)
 const invalid = () => new VoiceError('native-selection', '请选择可用的语音入口和引擎。')
 const unavailable = () => new VoiceError('native-missing', '请先在 DSH 插件中启用对应的语音输入或朗读功能。', 409)
 
-function createProvider(channel, engine, engines) {
-  const info = { id: idOf(engine), name: 'RealVoice · ' + channels[channel].choices[engine], location: 'host-local' }
+function createProvider(channel, engine, engines, row) {
+  const name = row?.name || channels[channel].choices[engine] || engine
+  const info = { id: idOf(engine), name: 'RealVoice · ' + name, location: 'host-local' }
   if (channel === 'input') {
     const local = engine === 'sensevoice' && engines.localPreparation?.()
     return {
       info: {
-        ...info, languages: local?.languages || extensions[engine]?.languages || (engine === 'sensevoice' ? ['auto', 'zh', 'en', 'yue', 'ja', 'ko'] : ['auto', 'zh', 'en']),
+        ...info, languages: local?.languages || extensions[row?.runtime || engine]?.languages || (engine === 'sensevoice' ? ['auto', 'zh', 'en', 'yue', 'ja', 'ko'] : ['auto', 'zh', 'en']),
         ...(local?.setupEstimate ? { setupEstimate: local.setupEstimate } : {}),
         ...(local?.downloadSources ? { downloadSources: local.downloadSources } : {}),
       },
@@ -34,8 +36,8 @@ function createProvider(channel, engine, engines) {
     }
   }
   return {
-    info: { ...info, audio: { encoding: 'pcm-s16le', sampleRate: 48000 }, maxCharacters: 1200, voices: ['RealVoice'] },
-    synthesize: ({ text }, signal) => engines.speak(text, signal),
+    info: { ...info, audio: { encoding: 'pcm-s16le', sampleRate: nativeSampleRate }, maxCharacters: 1200, voices: ['RealVoice'] },
+    synthesize: ({ text }, signal) => engines.speak(text, signal, engine),
   }
 }
 
@@ -66,6 +68,12 @@ export function createNativeController({ entries, engines, file }) {
     const { id, name } = channels[key]
     return entries().find(e => e.options.id === id && e.options.name === name)
   }
+  async function choice(key, engine) {
+    const { kind, use, choices } = channels[key]
+    if (!engines.catalog) return Object.hasOwn(choices, engine) ? { name: choices[engine] } : undefined
+    return (await engines.catalog(kind)).find(row =>
+      row.id === engine && row.uses.includes(use) && !row.remote && !row.cloud)
+  }
   async function snapshot() {
     const result = { revision: prefs.revision, warmups: await warmups?.list(prefs.autoWarmup) || [] }
     for (const key of keys) {
@@ -75,7 +83,10 @@ export function createNativeController({ entries, engines, file }) {
       const active = available && prefs[key] !== 'official' && current.selected === idOf(prefs[key])
       let message = state.message || ''
       if (active) {
-        try { await engines.check(prefs[key]) }
+        try {
+          if (!await choice(key, prefs[key])) throw new VoiceError('native-missing', '原本机引擎已移除或不再可用，请重新选择。', 409)
+          await engines.check(prefs[key], channels[key].kind)
+        }
         catch (error) { message = error instanceof VoiceError ? error.message : '本机引擎暂不可用，请检查配置。' }
       }
       result[key] = { ...current, available, choice: prefs[key], active, message }
@@ -87,14 +98,14 @@ export function createNativeController({ entries, engines, file }) {
     state.registration = undefined
     await registration?.close()
   }
-  function register(key, engine) {
+  function register(key, engine, selected) {
     const state = states[key]
     if (disposed || engine === 'official' || !state.service || state.registration?.engine === engine) return
-    const close = state.service.register(createProvider(key, engine, engines))
+    const close = state.service.register(createProvider(key, engine, engines, selected))
     state.registration = { engine, close }
   }
 
-  async function set(key, engine) {
+  async function set(key, engine, selected) {
     const state = states[key]
     const row = entryOf(key)
     const fiber = row?.fiber
@@ -111,12 +122,15 @@ export function createNativeController({ entries, engines, file }) {
       return
     }
     if (!config?.defaultProvider) throw unavailable()
+    // A removed or temporarily unavailable model must still claim its local
+    // provider ID on restore. The snapshot flags it instead of using cloud.
+    if (!selected && customModelId(engine)) selected = await choice(key, engine).catch(() => undefined)
     const id = idOf(engine)
     if (state.registration?.engine !== engine) await unregister(state)
-    register(key, engine)
+    register(key, engine, selected)
     const previous = managed?.fiber === fiber && managed.id === config.defaultProvider
       ? managed.previous : config.defaultProvider
-    state.managed = { fiber, id, previous }
+    state.managed = { fiber, id, previous, selected }
     if (config.defaultProvider !== id) {
       // Cordis update(config, noSave). TTS is non-volatile and will remount
       // its service. The injection below attaches again to the new instance.
@@ -141,7 +155,7 @@ export function createNativeController({ entries, engines, file }) {
         state.managed = undefined
       } else {
         if (fiber && selected === managed.id) managed.fiber = fiber
-        register(key, managed.id.slice('realvoice-'.length))
+        register(key, managed.id.slice('realvoice-'.length), managed.selected)
       }
     }
     const changed = () => {
@@ -184,7 +198,7 @@ export function createNativeController({ entries, engines, file }) {
   function load() {
     return serial(async () => {
       const saved = await readJsonFile(file).catch(() => null)
-      if (saved && keys.every(k => saved[k] === 'official' || Object.hasOwn(channels[k].choices, saved[k]))
+      if (saved && keys.every(k => saved[k] === 'official' || customModelId(saved[k]) || Object.hasOwn(channels[k].choices, saved[k]))
         && Number.isSafeInteger(saved.revision) && saved.revision >= 0) {
         prefs = { input: saved.input, output: saved.output, revision: saved.revision,
           autoWarmup: warmups?.read(saved.autoWarmup) || [] }
@@ -206,11 +220,16 @@ export function createNativeController({ entries, engines, file }) {
         warmups.updated(engine)
         return snapshot()
       }
-      if (!keys.includes(key) || (engine !== 'official' && !Object.hasOwn(channels[key].choices, engine))) throw invalid()
-      if (engine !== 'official') await engines.check(engine)
+      if (!keys.includes(key) || typeof engine !== 'string') throw invalid()
+      let selected
+      if (engine !== 'official') {
+        selected = await choice(key, engine)
+        if (!selected) throw invalid()
+        await engines.check(engine, channels[key].kind)
+      }
       const next = { ...prefs, [key]: engine, revision: prefs.revision + 1 }
       try {
-        await set(key, engine)
+        await set(key, engine, selected)
         if (disposed) throw unavailable()
         await writeJsonAtomic(file, next, { mode: 0o600 })
         prefs = next

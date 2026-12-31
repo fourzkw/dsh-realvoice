@@ -539,7 +539,8 @@ test('TTS settings detect models, keep credentials private, and switch or clear 
   assert.equal(saved.voices[0].id, 'alloy')
   assert.equal(saved.engine.values.apiKeySet, true)
   assert.equal(saved.engine.values.label, '本机示例')
-  assert.deepEqual(await configured(), { id: 'configured', name: '本机示例', uses: ['create'], remote: false })
+  assert.deepEqual(await configured(), { id: 'configured', name: '本机示例', uses: ['read', 'conversation', 'create'], remote: false,
+    capabilities: { streaming: false, speed: false, playbackSpeed: false, cloning: false, latency: 'unknown' } })
   const publicCatalog = JSON.stringify(await catalog())
   assert.ok(!publicCatalog.includes(fixtureKey) && !publicCatalog.includes(baseUrl))
   assert.equal((await saveConfig({ label: 'x'.repeat(41) })).status, 400)

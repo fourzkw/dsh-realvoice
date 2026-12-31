@@ -62,7 +62,7 @@ Linux 读取 `/proc/meminfo` 的 `MemAvailable` 作为可用物理内存。只�
 
 打开「模型管理」，点击 Paraformer、Fun-ASR-Nano 或 GPT-SoVITS V5 Turbo 旁的「复制配置提示词」。将文本交给可以访问当前 RealVoice 安装和资料库的 AI。提示词指向[与本包同步的接入规范](../skills/realvoice-setup/SKILL.md)和[本机检查脚本](../skills/realvoice-setup/scripts/check.mjs)。插件不会自动向 AI 发送任何内容。AI 无法读取本机文件时，需提供对应版本的规范及其引用文件。
 
-「模型管理 → 语音识别 → 管理 FunASR 模型目录」可指定建议位置。两个 FunASR 模型可共用一个 Python 环境，各自的配置写入 `asr.paraformer` 和 `asr.nano`。详见[识别配置](../skills/realvoice-setup/references/funasr.md)。V5 使用独立的 Python 环境与 `tts` 配置。完成检测后回到模型管理点击「重新检测」。推理进程按需加载，支持预热和手动释放。
+沿用已有环境的根目录。新环境优先使用用户指定或在 `setup-preferences.json` 中保存的模型目录。两者都没有时，可参考「模型管理 → 语音识别 → 管理 FunASR 模型目录」中的自定义位置。两个 FunASR 模型可共用一个 Python 环境，各自的配置写入 `asr.paraformer` 和 `asr.nano`。详见[识别配置](../skills/realvoice-setup/references/funasr.md)。V5 使用独立的 Python 环境与 `tts` 配置。完成检测后回到模型管理点击「重新检测」。推理进程按需加载，支持预热和手动释放。
 
 ## 本机配置文件
 
